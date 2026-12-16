@@ -166,7 +166,7 @@ export class Detector{
   constructor(w,h,cal){
     this.w=w;this.h=h;this.cal=cal;
     this.radius=boardRadius(cal.forward);
-    this.mode='arming';this.anchor=null;this.last=null;this.done=false;this.since=0;this.pending=null;
+    this.mode='arming';this.anchor=null;this.last=null;this.done=false;this.since=0;this.pending=null;this.hasDarts=false;
   }
   // Geeft terug hoe lang het beeld al stil staat (ms).
   stable(frame,now){
@@ -189,16 +189,21 @@ export class Detector{
     const need={arming:650,rebase:450,clear:380,live:220}[this.mode]??220;
     if(still<need)return null;
     if(this.mode==='arming'){
-      this.empty=frame;this.base=frame;this.mode='live';this.done=true;return {kind:'armed'};
+      this.empty=frame;this.base=frame;this.hasDarts=false;this.mode='live';this.done=true;return {kind:'armed'};
     }
     if(this.mode==='clear'){
       if(this.done)return null;
       this.done=true;
       if(!looksEmpty(this.empty,frame,this.w,this.h,this.radius))return null;
-      this.base=frame;this.empty=frame;this.mode='live';return {kind:'clear'};
+      this.base=frame;this.empty=frame;this.hasDarts=false;this.mode='live';return {kind:'clear'};
     }
     if(this.mode==='rebase'){
       this.base=frame;this.mode='live';this.done=true;return {kind:'ready'};
+    }
+    // A stable return to the original empty board confirms physical removal.
+    // Check independently of `done`: the empty-board hold is longer than hit detection.
+    if(this.hasDarts&&still>=650&&looksEmpty(this.empty,frame,this.w,this.h,this.radius)&&!looksEmpty(this.empty,this.base,this.w,this.h,this.radius)){
+      this.base=frame;this.empty=frame;this.hasDarts=false;this.done=true;return {kind:'removed'};
     }
     if(this.done)return null;
     this.done=true;
@@ -206,7 +211,7 @@ export class Detector{
     if(proposal.kind==='hit'){
       // Meteen verder: de nieuwe toestand is direct het referentiebeeld voor de volgende pijl.
       const result={...proposal,before:this.base,after:frame};
-      this.base=frame;return result;
+      this.base=frame;this.hasDarts=true;return result;
     }
     return proposal.kind==='blocked'?proposal:proposal.kind==='none'?{kind:'unchanged'}:null;
   }

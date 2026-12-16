@@ -1,4 +1,4 @@
-import {replay,newMatch,recordThrow,activeVisit,checkout,label,routeLabel} from './game.js';
+import {replay,newMatch,recordThrow,activeVisit,checkout,label,routeLabel,value} from './game.js';
 import {calibrate,marks,paintOverlay,mapPoint,polar} from './board.js';
 import {Detector} from './vision.js';
 import {planRoi,cropCal,toFrame} from './roi.js';
@@ -13,7 +13,7 @@ function read(key,fallback){try{return JSON.parse(localStorage.getItem('oche.'+k
 let storageFault=false;
 function write(key,v){try{localStorage.setItem('oche.'+key,JSON.stringify(v));storageFault=false;}catch{storageFault=true;toast('De opslag van je gsm is vol of geblokkeerd. Deze wijziging staat alleen in het geheugen.');}}
 let match=read('match',null),demo=read('demo',null),draft=null,game=null,page='',flow='',points=[],cal=null;
-let detector=null,gate='live',feedback='',lastAlt=null,lastTip=null,wake=null,wakeGeneration=0,toastTimer,dialogCleanup=null;
+let detectionQueue=[],detector=null,gate='live',feedback='',lastAlt=null,lastTip=null,wake=null,wakeGeneration=0,toastTimer,dialogCleanup=null;
 let saveSamples=read('samples',false),sampleJobs=Promise.resolve(),exampleSession=0;
 let savedGeometry=read('geometry',null),alignmentNote='',waitingMessage='';
 let alignmentMode='search',lastScan=0,lastGrid=null,previousGrid=null,lockedGrid=null,scanGap=150,roiPlan=null;
@@ -96,6 +96,7 @@ function resume(m){
   prepare(m,'resume');
 }
 function prepare(m,purpose){
+  if(m.version!==2){const old=replay(m);for(const r of old.history){if(r.closed)m.visits.find(v=>v.id===r.id).ended=true;}m.version=2;}
   game=m;flow=purpose;page='cal';gate='paused';detector=null;cal=null;points=[];alignmentNote='';
   alignmentMode='opening';lastGrid=previousGrid=lockedGrid=null;lastScan=-Infinity;roiPlan=null;cam.setRoi(null);cam.minGap=0;
   rest();main.innerHTML='<div class="setuphead"><button id="back" class="startlink">'+icon('back',16)+'Start</button><h1>Richt je camera</h1><p class="muted">Zet je gsm vast. Breng het lege bord volledig in beeld, met het getal 20 bovenaan.</p></div><div class="camgrid"><div id="camhost"></div><section class="panel camhelp" id="camhelp"></section></div>';
@@ -190,11 +191,12 @@ function renderGame(){
   if(page!=='play')return;
   const s=replay(game),b=s.boundary,waiting=gate==='finished'||(gate==='clear'&&(s.winner!==null||b?.outcome==='leg')),who=s.winner??(waiting&&b?b.who:s.actor);
   const current=s.history.at(-1),visit=(!current?.closed||waiting)?current:null;
+  const avg=i=>s.stats[i].darts?(s.stats[i].points*3/s.stats[i].darts).toFixed(1):'?';
   $('#matchtitle').textContent=(game.mode==='demo'?'Demo':'Wedstrijd')+' · Leg '+(waiting&&b?b.leg:s.leg);
   $('#status').textContent=game.mode==='demo'?'Zonder camera':({live:'Camera actief',arming:'Leeg bord meten',clear:'Bord vrijmaken',choice:'Bevestiging nodig',rebase:'Bord meten',paused:'Gepauzeerd',finished:'Afgelopen'}[gate]||'Camera');
-  $('#score').innerHTML='<span class="eyebrow">'+(s.winner!==null?'Matchwinnaar':waiting&&b?.outcome==='leg'?'Legwinnaar':waiting?'Beurt afgerond':'Aan de beurt')+'</span><div class="playername">'+esc(game.names[who])+'</div><div class="scorebig"><strong class="num">'+(waiting&&b?b.end:s.scores[who])+'</strong><small>over</small></div><div id="route"></div><div class="darts">'+[0,1,2].map(i=>'<span><i>'+(i+1)+'</i>'+(visit?.rows[i]?esc(label(visit.rows[i].code,true)):'—')+'</span>').join('')+'</div>';
-  $('#opponent').innerHTML='<span class="eyebrow">Tegenstander</span><div class="between"><strong>'+esc(game.names[1-who])+'</strong><span class="opscore">'+(waiting&&b?.outcome==='leg'?opponentBefore(s,b):s.scores[1-who])+'</span></div><div class="legline">Legstand <b>'+s.legs[who]+' – '+s.legs[1-who]+'</b> · '+(game.best===1?'Eén leg':'Best of '+game.best)+'</div>';
-  const route=(gate==='live'||(gate==='clear'&&!waiting))&&s.winner===null?checkout(s.scores[s.actor],s.remaining):null;
+  $('#score').innerHTML='<span class="eyebrow">'+(s.winner!==null?'Matchwinnaar':waiting&&b?.outcome==='leg'?'Legwinnaar':waiting?'Beurt afgerond':'Aan de beurt')+'</span><div class="playername">'+esc(game.names[who])+'</div><div class="scorebig"><strong class="num">'+(waiting&&b?b.end:s.scores[who])+'</strong><small>over</small></div><div id="route"></div><div class="darts">'+[0,1,2].map(i=>'<span><i>'+(i+1)+'</i>'+(visit?.rows[i]?esc(label(visit.rows[i].code,true)):'—')+'</span>').join('')+'</div><p class="note">3-dart average: '+avg(who)+'</p>'+(visit?'<p class="note">Beginstand: '+visit.start+' - '+(visit.rows.map(d=>value(d.code)).join(' + ')||'0')+' = '+visit.rows.reduce((n,d)=>n+value(d.code),0)+' - Na verwerking: '+visit.end+(visit.outcome==='bust'?' (bust)':'')+'</p>':'');
+  $('#opponent').innerHTML='<span class="eyebrow">Tegenstander</span><div class="between"><strong>'+esc(game.names[1-who])+'</strong><span class="opscore">'+(waiting&&b?.outcome==='leg'?opponentBefore(s,b):s.scores[1-who])+'</span></div><div class="legline">Legstand <b>'+s.legs[who]+' – '+s.legs[1-who]+'</b> · '+(game.best===1?'Eén leg':'Best of '+game.best)+'</div><p class="note">3-dart average: '+avg(1-who)+'</p>';
+  const route=(gate==='live'||(gate==='clear'&&!waiting))&&s.winner===null?checkout(current&&!current.closed?current.end:s.scores[s.actor],s.remaining):null;
   $('#route').innerHTML=route?'<div class="checkout"><span class="eyebrow">'+s.scores[s.actor]+' over · Checkout</span><strong>'+route.map(routeLabel).join(' → ')+'</strong></div>':'';
   let text=feedback||'Klaar om te gooien',hint='';
   if(s.winner!==null){text=game.names[s.winner]+' wint de wedstrijd!';hint=gate==='clear'?'Haal je pijlen uit het bord.':'Eindstand '+s.legs.join(' – ')+'.';}
@@ -205,6 +207,7 @@ function renderGame(){
   else if(gate==='arming'){text='Houd het lege bord even stil';hint='Je krijgt een teken zodra je mag gooien.';}
   else if(gate==='rebase'){hint='Wacht tot het bord stabiel is voor de volgende pijl.';}
   else if(gate==='paused'){text='Wedstrijd gepauzeerd';hint=waitingMessage;}
+  else if(gate==='live'&&current&&!current.closed&&(current.rows.length>=3||current.outcome)){hint='Haal de pijlen uit het bord; de volgende beurt start automatisch.';}
   else if(gate==='live'&&current?.rows.length){const row=current.rows.at(-1);hint=text===label(row.code)+' · '+row.after+' over'?'Pijl '+row.number+' van 3 · '+game.names[current.who]:'Laatste worp · '+game.names[current.who]+' · '+label(row.code)+' · '+row.after+' over';}
   if(storageFault)hint+=' Lokale opslag mislukt.';
   const alts=lastAlt&&['live','clear'].includes(gate)&&lastAlt.options.length?lastAlt:null;
@@ -214,20 +217,32 @@ function renderGame(){
   if(alts)alts.options.forEach((c,i)=>on('alt'+i,()=>swapDart(alts.id,c)));
   if(proposal&&gate==='choice'){
     proposal.options.forEach((c,i)=>on('choice'+i,()=>confirmThrow(c,proposal)));on('other',()=>picker('Welk vak raakte je?',c=>{dismiss();confirmThrow(c,proposal);}));
-    on('ignore',()=>{detector.accept();gate='live';feedback='Detectie genegeerd.';renderGame();});
+    on('ignore',()=>{detector.accept();feedback='Detectie genegeerd.';showDetection();});
   }
   let buttons='';
   if(gate==='paused'){buttons+=action('Camera hervatten','resCam','primary','camera');}
   if(gate==='live'&&s.winner===null){
-    if(game.mode==='demo')buttons+=action('Worp invoeren','demoThrow','primary','target');
-    buttons+=action('Gemiste pijl · 0','miss')+action('Beurt afronden','end');
+    const full=current&&!current.closed&&(current.rows.length>=3||current.outcome);
+    if(!full){
+      if(game.mode==='demo')buttons+=action('Worp invoeren','demoThrow','primary','target');
+      buttons+=action('Gemiste pijl - 0','miss');
+    }
+    if(game.mode==='demo')buttons+=action('Beurt afronden','end','primary');
   }
   if(gate==='clear'&&s.winner===null)buttons+=action(game.mode==='demo'?'Volgende beurt':'Bord is leeg','manualClear');
   if(s.winner!==null)buttons+=action('Revanche','rematch','primary','play');
   buttons+=action('Corrigeer worp','correct','sub','edit');
   $('#controls').innerHTML='<div class="actions playactions">'+buttons+'</div>';
   on('resCam',()=>prepare(game,'resume'));on('demoThrow',()=>picker('Worp invoeren',c=>{dismiss();confirmThrow(c);}));
-  on('miss',()=>confirmThrow('M',null,true));on('end',()=>{modal('Beurt afronden?','<p>De huidige score blijft staan. Daarna is de volgende speler aan de beurt.</p><div class="actions">'+action('Beurt afronden','endYes','primary')+action('Annuleren','noEnd')+'</div>');on('noEnd',dismiss);on('endYes',()=>{dismiss();activeVisit(game).ended=true;persist();waitForClear();});});
+  on('miss',()=>confirmThrow('M',null,true));on('end',()=>{
+    if(gate!=='live')return;
+    const last=replay(game).history.at(-1);
+    if(!last||last.closed||!last.rows.length){toast('Voeg eerst een pijl toe.');return;}
+    const v=game.visits.at(-1);if(!v||v.ended)return;
+    v.ended=true;persist();lastAlt=null;detectionQueue=[];
+    if(game.mode==='camera'&&detector){detector.rebase();gate='rebase';feedback='Beurt verwerkt. Het lege bord wordt gemeten.';renderGame();}
+    else nextTurn();
+  });
   on('manualClear',()=>{if(game.mode==='demo')nextTurn();else modalClear();});
   on('correct',corrections);on('rematch',()=>{const prev=game;cam.stop();rest();setup(prev.mode,prev);});
 }
@@ -259,20 +274,34 @@ function frameTick(frame,now,rgba){
     hint.textContent=grid?'Bord in beeld. Houd je gsm nog even stil.':sum/n<43?'Weinig licht. Verlicht het bord beter.':sum/n>221?'Vermijd tegenlicht.':'Zorg dat het hele bord in beeld is. Zijn rood en groen duidelijk zichtbaar?';
     return;
   }
-  if(page!=='play'||!detector||sheet.open||gate==='paused'||gate==='finished')return;
+  if(page!=='play'||!detector||sheet.open||gate==='paused'||gate==='finished'||gate==='choice')return;
   const result=detector.step(frame,now);if(!result)return;
   if(result.kind==='armed'||result.kind==='ready'||result.kind==='clear'){nextTurn();return;}
+  if(result.kind==='removed'){
+    const current=replay(game).history.at(-1),v=game.visits.at(-1);
+    if(current&&!current.closed&&current.rows.length&&v&&!v.ended){
+      v.ended=true;persist();lastAlt=null;detectionQueue=[];feedback='Pijlen verwijderd. Beurt verwerkt.';nextTurn();
+    }
+    return;
+  }
   if(result.kind==='unchanged'&&feedback==='Maak het zicht op het bord vrij.'){feedback='Klaar om te gooien';renderGame();return;}
   if(result.kind==='blocked'){if(gate==='live'){feedback='Maak het zicht op het bord vrij.';renderGame();}return;}
   if(result.kind==='hit'){
     lastTip=roiPlan?toFrame(roiPlan,result.tip):result.tip;paintOverlay(cam.ink(),cal.forward,lastTip);
-    // Eén beeld kan meerdere pijlen bevatten (snel achter elkaar gegooid): tel ze allemaal, tot de beurt vol is.
-    const room=Math.max(1,replay(game).remaining);
-    for(const d of result.darts.slice(0,room)){
-      if(gate!=='live')break;
-      confirmThrow(d.options[0],{...result,options:d.options,tip:d.tip,kind:d.options.length>1?'choice':'hit'});
-    }
+    const current=replay(game).history.at(-1);
+    if(current&&!current.closed&&(current.outcome||current.rows.length>=3))return;
+    detectionQueue=result.darts.slice(0,replay(game).remaining).map(d=>({...result,options:d.options,tip:d.tip,kind:d.options.length===1?'hit':'choice'}));
+    showDetection();
   }
+
+}
+function showDetection(){
+  const r=replay(game).history.at(-1);
+  if(r&&!r.closed&&(r.outcome||r.rows.length>=3))detectionQueue=[];
+  if(!detectionQueue.length){gate='live';renderGame();return;}
+  const proposal=detectionQueue.shift();
+  if(proposal.kind==='hit'){gate='live';confirmThrow(proposal.options[0],proposal);return;}
+  detector.pending=proposal;gate='choice';renderGame();
 }
 function nextTurn(){
   const s=replay(game);
@@ -308,6 +337,7 @@ function confirmThrow(code,proposal=null,manual=false){
   lastAlt=proposal&&proposal.options.length>1&&code===proposal.options[0]?{id:dart.id,options:proposal.options.filter(c=>c!==code).slice(0,3)}:null;
   if(proposal)detector.accept();
   if(s.boundary)waitForClear();
+  else if(proposal&&detectionQueue.length){showDetection();}
   else{
     gate='live';
     if(manual&&detector){detector.rebase();gate='rebase';}

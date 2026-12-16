@@ -42,11 +42,11 @@ export function checkout(score,left){
   routes.set(key,result);return result;
 }
 export function newMatch(names,best,starter,mode){
-  return {version:1,id:crypto.randomUUID(),names,best,starter,mode,visits:[],updated:Date.now()};
+  return {version:2,id:crypto.randomUUID(),names,best,starter,mode,visits:[],updated:Date.now()};
 }
 export function replay(m){
   let scores=[501,501],legs=[0,0],leg=1,actor=m.starter,remaining=3,winner=null,boundary=null;
-  const history=[];
+  const history=[], stats=[{points:0,darts:0},{points:0,darts:0}];
   for(const [index,visit] of m.visits.entries()){
     if(winner!==null)break;
     const start=scores[actor],who=actor,currentLeg=leg,rows=[];
@@ -58,10 +58,13 @@ export function replay(m){
       else {scores[actor]=rest;if(!rest)outcome='leg';}
       rows.push({...dart,number:i+1,after:scores[actor]});
     }
-    const closed=Boolean(outcome||rows.length===3||visit.ended||index<m.visits.length-1);
-    const record={id:visit.id,who,leg:currentLeg,start,rows,outcome,closed,end:scores[who]};
+    const closed=Boolean(outcome==='leg'||visit.ended||index<m.visits.length-1||(m.version!==2&&(outcome||rows.length===3)));
+    const projected=scores[who];
+    if(!closed)scores[who]=start;
+    const record={id:visit.id,who,leg:currentLeg,start,rows,outcome,closed,end:projected};
     history.push(record);boundary=null;remaining=3-rows.length;
     if(closed){
+      stats[who].darts+=rows.length;stats[who].points+=outcome==='bust'?0:start-projected;
       boundary=record;remaining=3;
       if(outcome==='leg'){
         legs[who]++;
@@ -70,7 +73,7 @@ export function replay(m){
       }else actor=1-who;
     }
   }
-  return {scores,legs,leg,actor,remaining,winner,history,boundary};
+  return {scores,legs,leg,actor,remaining,winner,history,boundary,stats};
 }
 export function activeVisit(m){
   const state=replay(m);
@@ -81,6 +84,8 @@ export function activeVisit(m){
 }
 export function recordThrow(m,code){
   if(!allCodes.includes(code))throw Error('Onbekend vak');
+  const state=replay(m),last=state.history.at(-1);
+  if(last&&!last.closed&&(last.outcome||last.rows.length>=3))return null;
   const v=activeVisit(m);if(!v)return null;
   const d={id:crypto.randomUUID(),code};v.darts.push(d);return d;
 }
