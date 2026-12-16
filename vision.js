@@ -167,7 +167,7 @@ export class Detector{
   constructor(w,h,cal){
     this.w=w;this.h=h;this.cal=cal;
     this.radius=boardRadius(cal.forward);
-    this.mode='arming';this.anchor=null;this.last=null;this.done=false;this.since=0;this.pending=null;this.hasDarts=false;
+    this.mode='arming';this.anchor=null;this.last=null;this.done=false;this.since=0;this.pending=null;this.hasDarts=false;this.nextAnalysis=0;
   }
   // Geeft terug hoe lang het beeld al stil staat (ms).
   stable(frame,now){
@@ -207,8 +207,10 @@ export class Detector{
       if(still<650)return null;
       this.base=frame;this.empty=frame;this.hasDarts=false;this.done=true;return {kind:'removed'};
     }
-    if(this.done)return null;
-    this.done=true;
+    // A small dart can change too few pixels to reset the movement detector.
+    // Recheck the stable image periodically against the last accepted board.
+    if(this.done&&now<this.nextAnalysis)return null;
+    this.done=true;this.nextAnalysis=now+400;
     const proposal=identify(this.base,frame,this.empty,this.w,this.h,this.cal);
     if(proposal.kind==='hit'){
       // Meteen verder: de nieuwe toestand is direct het referentiebeeld voor de volgende pijl.
