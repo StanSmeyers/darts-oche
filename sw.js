@@ -1,4 +1,4 @@
-const name='oche-offline-v10';
+const name='oche-offline-v11';
 const files=['./','./index.html','./style.css','./app.js','./game.js','./board.js','./autoboard.js','./vision.js','./roi.js','./camera.js','./graphics.js','./storage.js','./manifest.webmanifest','./assets/display.woff','./assets/body.woff','./assets/body-bold.woff','./assets/board.webp','./assets/icon-180.png','./assets/icon-192.png','./assets/icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(name).then(c=>c.addAll(files)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('oche-offline-')&&k!==name).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));

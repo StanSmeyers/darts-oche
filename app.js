@@ -16,7 +16,7 @@ let match=read('match',null),demo=read('demo',null),draft=null,game=null,page=''
 let detectionQueue=[],detector=null,gate='live',feedback='',lastAlt=null,lastTip=null,wake=null,wakeGeneration=0,toastTimer,dialogCleanup=null;
 let saveSamples=read('samples',false),sampleJobs=Promise.resolve(),exampleSession=0;
 let savedGeometry=read('geometry',null),alignmentNote='',waitingMessage='';
-let alignmentMode='search',lastScan=0,lastGrid=null,previousGrid=null,lockedGrid=null,scanGap=150,roiPlan=null;
+let alignmentMode='search',lastScan=0,lastGrid=null,previousGrid=null,lockedGrid=null,scanGap=150,roiPlan=null,armingTimer=null,armingFrames=0;
 const cam=new Camera(frameTick,message=>suspend(message));
 const action=(text,id,style='sub',glyph='')=>'<button type="button" class="'+style+'" id="'+id+'">'+(glyph?icon(glyph):'')+text+'</button>';
 function toast(t){clearTimeout(toastTimer);$('#toast').textContent=t;toastTimer=setTimeout(()=>$('#toast').textContent='',4300);}
@@ -182,10 +182,19 @@ function makeDetector(){
   return new Detector(roiPlan.cw,roiPlan.ch,cropCal(cal,roiPlan));
 }
 function startPlay(){
+  // Keep the live video in the document while replacing the calibration screen.
+  // Removing it can interrupt playback in iOS Safari.
+  if(game.mode==='camera'&&cam.stream&&cam.el.isConnected)document.body.append(cam.el);
   page='play';keepAwake();
   main.innerHTML='<div class="between playtop"><h1 id="matchtitle"></h1><span id="status" class="status"></span></div><div class="scoregrid"><section class="panel scorecard" id="score"></section><div class="sidepanel"><section class="panel opponent" id="opponent"></section><div id="gamecam"></div></div></div><div id="message" aria-live="polite"></div><div id="controls"></div>';
   if(game.mode==='camera'&&cam.stream){$('#gamecam').className='compactcam';cam.mount($('#gamecam'));$('#gamecam').insertAdjacentHTML('beforeend','<div class="cameraLabel">'+icon('camera',14)+'<button id="recal" class="linkbtn">Bord controleren</button></div>');cam.overlay.onclick=null;on('recal',()=>prepare(game,'resume'));}
   renderGame();
+  clearTimeout(armingTimer);armingFrames=0;
+  if(gate==='arming')armingTimer=setTimeout(()=>{
+    if(page!=='play'||gate!=='arming')return;
+    feedback=armingFrames?'Het camerabeeld beweegt te veel om het lege bord te meten. Zet je telefoon vast en zorg voor gelijkmatig licht.':'Er komen geen camerabeelden aan. Open de camera opnieuw via Bord controleren.';
+    renderGame();
+  },8000);
 }
 function renderGame(){
   if(page!=='play')return;
@@ -204,7 +213,7 @@ function renderGame(){
     if(b?.outcome==='leg'){text=game.names[b.who]+' wint de leg!';hint='Haal je pijlen uit het bord.';}
     else{text=b?.outcome==='bust'?'Bust · '+game.names[b.who]+' terug naar '+b.start:game.names[b.who]+' gooide '+(b.start-b.end)+' · nu '+b.end+' over';hint=game.names[s.actor]+' is aan de beurt. Haal eerst de pijlen uit het bord.';}
   }
-  else if(gate==='arming'){text='Houd het lege bord even stil';hint='Je krijgt een teken zodra je mag gooien.';}
+  else if(gate==='arming'){text=feedback||'Houd het lege bord even stil';hint='Je krijgt een teken zodra je mag gooien.';}
   else if(gate==='rebase'){hint='Wacht tot het bord stabiel is voor de volgende pijl.';}
   else if(gate==='paused'){text='Wedstrijd gepauzeerd';hint=waitingMessage;}
   else if(gate==='live'&&current&&!current.closed&&(current.rows.length>=3||current.outcome)){hint='Haal de pijlen uit het bord; de volgende beurt start automatisch.';}
@@ -275,6 +284,7 @@ function frameTick(frame,now,rgba){
     return;
   }
   if(page!=='play'||!detector||sheet.open||gate==='paused'||gate==='finished'||gate==='choice')return;
+  if(gate==='arming')armingFrames++;
   const result=detector.step(frame,now);if(!result)return;
   if(result.kind==='armed'||result.kind==='ready'||result.kind==='clear'){nextTurn();return;}
   if(result.kind==='removed'){
@@ -305,6 +315,7 @@ function showDetection(){
   detector.pending=proposal;gate='choice';renderGame();
 }
 function nextTurn(){
+  clearTimeout(armingTimer);
   const s=replay(game);
   gate=s.winner===null?'live':'finished';feedback='Klaar om te gooien';
   if(s.winner!==null){

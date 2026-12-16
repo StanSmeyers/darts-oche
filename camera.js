@@ -54,13 +54,18 @@ export class Camera{
     let lastTimestamp=-1,lastArrival=performance.now();
     const tick=()=>{
       if(token!==this.serial)return;
-      if(performance.now()-lastArrival>3500){this.onStop('De camera levert geen nieuwe beelden meer.');return;}
-      if(v.readyState>=2&&v.currentTime!==lastTimestamp){
-        if(Math.abs(v.videoWidth/v.videoHeight-this.sourceRatio)>.03){this.onStop('Het cameraformaat is veranderd. Controleer het bord opnieuw.');return;}
-        lastTimestamp=v.currentTime;lastArrival=performance.now();
-        if(lastArrival-this.processed>=this.minGap){this.processed=lastArrival;this.grab(v,lastArrival);}
+      try{
+        if(performance.now()-lastArrival>3500){this.onStop('De camera levert geen nieuwe beelden meer.');return;}
+        if(v.readyState>=2&&v.currentTime!==lastTimestamp){
+          if(Math.abs(v.videoWidth/v.videoHeight-this.sourceRatio)>.03){this.onStop('Het cameraformaat is veranderd. Controleer het bord opnieuw.');return;}
+          lastTimestamp=v.currentTime;lastArrival=performance.now();
+          if(lastArrival-this.processed>=this.minGap){this.processed=lastArrival;this.grab(v,lastArrival);}
+        }
+      }catch(err){
+        console.error('Camerabeeld verwerken mislukt:',err);
+        this.onStop('Het camerabeeld kon niet worden verwerkt. Open de camera opnieuw.');return;
       }
-      this.timer=setTimeout(tick,45);
+      if(token===this.serial)this.timer=setTimeout(tick,45);
     };
     this.timer=setTimeout(tick,40);return true;
   }
@@ -92,6 +97,6 @@ export class Camera{
     if(this.stream)this.stream.getTracks().forEach(t=>{t.onended=t.onmute=t.onunmute=null;t.stop();});
     this.stream=null;this.video.pause();this.video.srcObject=null;this.frame=null;
   }
-  mount(node){node.append(this.el);if(this.stream)this.video.play().catch(()=>{});}
+  mount(node){node.append(this.el);if(this.stream)this.video.play().catch(err=>{console.error('Camera afspelen mislukt:',err);this.onStop('Het camerabeeld kon niet worden hervat. Open de camera opnieuw.');});}
   ink(){const ctx=this.overlay.getContext('2d');ctx.clearRect(0,0,this.overlay.width,this.overlay.height);ctx.unit=this.unit;return ctx;}
 }
