@@ -42,50 +42,91 @@ export function checkout(score,left){
   routes.set(key,result);return result;
 }
 export function newMatch(names,best,starter,mode){
-  return {version:2,id:crypto.randomUUID(),names,best,starter,mode,visits:[],updated:Date.now()};
+  return {version:3,id:crypto.randomUUID(),names,best,starter,mode,visits:[],updated:Date.now()};
 }
+
 export function replay(m){
   let scores=[501,501],legs=[0,0],leg=1,actor=m.starter,remaining=3,winner=null,boundary=null;
-  const history=[], stats=[{points:0,darts:0},{points:0,darts:0}];
+  const history=[],stats=[{points:0,darts:0},{points:0,darts:0}];
   for(const [index,visit] of m.visits.entries()){
     if(winner!==null)break;
     const start=scores[actor],who=actor,currentLeg=leg,rows=[];
-    let outcome=null;
-    for(const [i,dart] of visit.darts.entries()){
-      if(outcome||i>=3)break;
-      const rest=scores[actor]-value(dart.code);
-      if(rest<0||rest===1||(rest===0&&!double(dart.code))){scores[actor]=start;outcome='bust';}
-      else {scores[actor]=rest;if(!rest)outcome='leg';}
-      rows.push({...dart,number:i+1,after:scores[actor]});
+    let outcome=null,projected=start,pending=false,finishAt=0;
+    for(const dart of visit.darts.slice(0,3)){
+      if(outcome&&!(m.version>=3))break;
+      if(dart.code===null)pending=true;
+      if(!pending&&!outcome){
+        const rest=projected-value(dart.code);
+        if(rest<0||rest===1||(rest===0&&!double(dart.code))){projected=start;outcome='bust';}
+        else if((projected=rest)===0){outcome='leg';finishAt=rows.length+1;}
+      }
+      rows.push({...dart,number:rows.length+1,after:pending?null:projected});
     }
-    const closed=Boolean(outcome==='leg'||visit.ended||index<m.visits.length-1||(m.version!==2&&(outcome||rows.length===3)));
-    const projected=scores[who];
-    if(!closed)scores[who]=start;
-    const record={id:visit.id,who,leg:currentLeg,start,rows,outcome,closed,end:projected};
+    const closed=m.version>=3
+      ? Boolean(visit.ended&&!pending)
+      : Boolean(outcome==='leg'||visit.ended||index<m.visits.length-1||(m.version!==2&&(outcome||rows.length===3)));
+    const record={id:visit.id,who,leg:currentLeg,start,rows,outcome,closed,end:pending?null:projected};
     history.push(record);boundary=null;remaining=3-rows.length;
-    if(closed){
-      stats[who].darts+=rows.length;stats[who].points+=outcome==='bust'?0:start-projected;
-      boundary=record;remaining=3;
-      if(outcome==='leg'){
-        legs[who]++;
-        if(legs[who]>m.best/2)winner=who;
-        else {leg++;scores=[501,501];actor=(m.starter+leg-1)%2;}
-      }else actor=1-who;
-    }
+    if(!closed)break;
+    scores[who]=projected;
+    const legacyDarts=visit.legacyDarts?.length===rows.length&&visit.legacyDarts.every((c,i)=>c===rows[i].code);
+    stats[who].darts+=legacyDarts?visit.legacyCount:finishAt||rows.length;
+    stats[who].points+=start-projected;
+    boundary=record;remaining=3;
+    if(outcome==='leg'){
+      legs[who]++;
+      if(legs[who]>m.best/2)winner=who;
+      else {leg++;scores=[501,501];actor=(m.starter+leg-1)%2;}
+    }else actor=1-who;
   }
   return {scores,legs,leg,actor,remaining,winner,history,boundary,stats};
 }
+
+export function upgradeMatch(m){
+  if(m.version>=3)return m;
+  const records=new Map(replay(m).history.map(record=>[record.id,record]));
+  for(const visit of m.visits){
+    const record=records.get(visit.id);
+    visit.ended=Boolean(record?.closed);
+    if(visit.ended&&record.rows.length<visit.darts.length){
+      visit.legacyDarts=visit.darts.map(d=>d.code);
+      visit.legacyCount=record.rows.length;
+    }
+  }
+  m.version=3;
+  return m;
+}
+
 export function activeVisit(m){
   const state=replay(m);
   if(state.winner!==null)return null;
-  let v=m.visits.at(-1);
-  if(!v||state.boundary){v={id:crypto.randomUUID(),darts:[],ended:false};m.visits.push(v);}
-  return v;
+  let visit=m.visits.at(-1);
+  if(!visit||state.boundary){
+    visit={id:crypto.randomUUID(),darts:[],ended:false};
+    m.visits.push(visit);
+  }
+  return visit;
 }
-export function recordThrow(m,code){
-  if(!allCodes.includes(code))throw Error('Onbekend vak');
-  const state=replay(m),last=state.history.at(-1);
-  if(last&&!last.closed&&(last.outcome||last.rows.length>=3))return null;
-  const v=activeVisit(m);if(!v)return null;
-  const d={id:crypto.randomUUID(),code};v.darts.push(d);return d;
+export function recordThrow(m,code,options=[]){
+  if(code!==null&&!allCodes.includes(code))throw Error('Onbekend vak');
+  if(!replay(m).remaining)return null;
+  const visit=activeVisit(m);
+  if(!visit)return null;
+  const dart={id:crypto.randomUUID(),code};
+  if(code===null)dart.options=[...new Set(options.filter(option=>allCodes.includes(option)))];
+  visit.darts.push(dart);
+  return dart;
+}
+export function canCommit(record){
+  return Boolean(record&&!record.closed&&record.end!==null&&(record.rows.length===3||record.outcome));
+}
+
+export function commitVisit(m,id){
+  const visit=m.visits.at(-1);
+  if(!visit||visit.id!==id||!canCommit(replay(m).history.at(-1)))return null;
+  visit.ended=true;
+  const record=replay(m).boundary;
+  if(record?.id===id)return record;
+  visit.ended=false;
+  return null;
 }

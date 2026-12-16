@@ -38,9 +38,8 @@ export class Camera{
       await new Promise(resolve=>setTimeout(resolve,40));if(token!==this.serial)return false;
     }
     if(!fresh.videoWidth||!fresh.videoHeight)throw Error('Het formaat van het camerabeeld is onbekend. Open de camera opnieuw.');
-    const track=stream.getVideoTracks()[0];track.onended=()=>this.onStop('De camera is onderbroken.');
-    track.onmute=()=>{clearTimeout(this.muteTimer);this.muteTimer=setTimeout(()=>{if(track.muted)this.onStop('Het camerabeeld is onderbroken.');},900);};
-    track.onunmute=()=>clearTimeout(this.muteTimer);
+    const track=stream.getVideoTracks()[0];
+    track.onended=()=>{if(token===this.serial)this.onStop('De camera is onderbroken.');};
     const v=this.video,ratio=Math.min(1,1920/Math.max(v.videoWidth,v.videoHeight));
     this.roi=null;this.processed=-Infinity;this.minGap=0;
     const caps=track.getCapabilities?track.getCapabilities():{};
@@ -51,29 +50,46 @@ export class Camera{
     this.unit=Math.max(this.width,this.height)/768;   // overlay sizes were designed for a 768 px frame
     this.surface.width=this.overlay.width=this.width;this.surface.height=this.overlay.height=this.height;
     this.el.style.aspectRatio=this.width+'/'+this.height;this.el.style.setProperty('--ratio',this.width/this.height);
-    let lastTimestamp=-1,lastArrival=performance.now();
-    const tick=()=>{
-      if(token!==this.serial)return;
+    let lastTimestamp=-1,lastArrival=performance.now(),retried=false;
+    const frameCallback=typeof v.requestVideoFrameCallback==='function';
+    const processFrame=(now,timestamp)=>{
+      if(token!==this.serial||timestamp===lastTimestamp)return;
+      lastTimestamp=timestamp;lastArrival=now;retried=false;
+      if(document.hidden)return;
       try{
-        if(performance.now()-lastArrival>3500){this.onStop('De camera levert geen nieuwe beelden meer.');return;}
-        if(v.readyState>=2&&v.currentTime!==lastTimestamp){
-          if(Math.abs(v.videoWidth/v.videoHeight-this.sourceRatio)>.03){this.onStop('Het cameraformaat is veranderd. Controleer het bord opnieuw.');return;}
-          lastTimestamp=v.currentTime;lastArrival=performance.now();
-          if(lastArrival-this.processed>=this.minGap){this.processed=lastArrival;this.grab(v,lastArrival);}
+        if(Math.abs(v.videoWidth/v.videoHeight-this.sourceRatio)>.025){
+          this.onStop('Het cameraformaat is veranderd. Controleer het bord opnieuw.');return;
         }
+        if(now-this.processed>=this.minGap){this.processed=now;this.grab(v,now);}
       }catch(err){
         console.error('Camerabeeld verwerken mislukt:',err);
-        this.onStop('Het camerabeeld kon niet worden verwerkt. Open de camera opnieuw.');return;
+        this.onStop('Het camerabeeld kon niet worden verwerkt. Open de camera opnieuw.');
       }
-      if(token===this.serial)this.timer=setTimeout(tick,45);
     };
-    this.timer=setTimeout(tick,40);return true;
+    const nextFrame=(now,metadata)=>{
+      processFrame(now,metadata.mediaTime);
+      if(token===this.serial)this.frameRequest=v.requestVideoFrameCallback(nextFrame);
+    };
+    const watch=()=>{
+      if(token!==this.serial)return;
+      const now=performance.now();
+      if(document.hidden)lastArrival=now;
+      else if(now-lastArrival>3500){
+        if(retried){this.onStop('De camera levert geen nieuwe beelden meer.');return;}
+        retried=true;lastArrival=now;v.play().catch(()=>{});
+      }
+      if(!frameCallback&&v.readyState>=2)processFrame(now,v.currentTime);
+      if(token===this.serial)this.timer=setTimeout(watch,frameCallback?650:28);
+    };
+    if(frameCallback)this.frameRequest=v.requestVideoFrameCallback(nextFrame);
+    this.timer=setTimeout(watch,frameCallback?650:28);
+    return true;
   }
   grab(v,now){
     const roi=this.roi;let pixels;
     if(roi){
-      const k=v.videoWidth/this.width;   // analysis pixels -> camera pixels
-      this.roiCtx.drawImage(v,roi.x*k,roi.y*k,roi.w*k,roi.h*k,0,0,roi.cw,roi.ch);
+      const sx=v.videoWidth/this.width,sy=v.videoHeight/this.height;
+      this.roiCtx.drawImage(v,roi.x*sx,roi.y*sy,roi.w*sx,roi.h*sy,0,0,roi.cw,roi.ch);
       pixels=this.roiCtx.getImageData(0,0,roi.cw,roi.ch).data;
     }else{
       this.ctx.drawImage(v,0,0,this.width,this.height);
@@ -90,13 +106,24 @@ export class Camera{
     const track=this.stream&&this.stream.getVideoTracks()[0];
     if(!track||!this.zoomRange)return false;
     const z=Math.max(this.zoomRange.min,Math.min(this.zoomRange.max,level));
-    try{await track.applyConstraints({advanced:[{zoom:z}]});this.zoom=z;return true;}catch{return false;}
+    try{
+      await track.applyConstraints({advanced:[{zoom:z}]});
+      if(track!==this.stream?.getVideoTracks()[0])return false;
+      this.zoom=track.getSettings?.().zoom??z;return true;
+    }catch{return false;}
   }
   stop(){
-    this.serial++;clearTimeout(this.timer);clearTimeout(this.muteTimer);
+    this.serial++;clearTimeout(this.timer);
+    if(this.frameRequest!=null)this.video.cancelVideoFrameCallback?.(this.frameRequest);
+    this.frameRequest=null;
     if(this.stream)this.stream.getTracks().forEach(t=>{t.onended=t.onmute=t.onunmute=null;t.stop();});
     this.stream=null;this.video.pause();this.video.srcObject=null;this.frame=null;
   }
-  mount(node){node.append(this.el);if(this.stream)this.video.play().catch(err=>{console.error('Camera afspelen mislukt:',err);this.onStop('Het camerabeeld kon niet worden hervat. Open de camera opnieuw.');});}
+  mount(node){
+    if(this.el.parentNode===node)return;
+    if(this.el.isConnected&&node.isConnected&&typeof node.moveBefore==='function')node.moveBefore(this.el,null);
+    else node.append(this.el);
+    if(this.stream&&this.video.paused)this.video.play().catch(()=>{});
+  }
   ink(){const ctx=this.overlay.getContext('2d');ctx.clearRect(0,0,this.overlay.width,this.overlay.height);ctx.unit=this.unit;return ctx;}
 }

@@ -11,8 +11,8 @@ function colourMask(rgba,w,h){
   const mask=maskBuffer.data;
   for(let i=0;i<mask.length;i++){
     const j=i*4,r=rgba[j],g=rgba[j+1],b=rgba[j+2];
-    if(r-g>Math.max(14,.17*r)&&r-b>15&&g-b<(r-g)*.85)mask[i]=1;
-    else if(g-r>Math.max(6,.09*g)&&g-b>Math.max(4,.06*g))mask[i]=2;
+    if(r-g>Math.max(7,.17*r)&&r-b>8&&g-b<(r-g)*.85)mask[i]=1;
+    else if(g-r>Math.max(4,.09*g)&&g-b>Math.max(3,.06*g))mask[i]=2;
     else mask[i]=0;
   }
   return mask;
@@ -136,7 +136,7 @@ function singleSectors(rgba,w,h,bull,distances){
     if(nearby.length<14||!Number.isFinite(v))return null;
     nearby.sort((a,b)=>a-b);
     const lo=nearby[Math.floor(.17*nearby.length)],hi=nearby[Math.floor(.83*nearby.length)];
-    if(hi-lo<24||Math.abs(v-(hi+lo)/2)<(hi-lo)*.09)return null;
+    if(hi-lo<Math.max(12,hi*.15)||Math.abs(v-(hi+lo)/2)<(hi-lo)*.09)return null;
     return {c:v<(hi+lo)/2?1:2};
   });
 }

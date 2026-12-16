@@ -6,47 +6,61 @@ export function grey(rgba){
   for(let i=0,j=0;i<rgba.length;i+=4,j++)pixels[j]=(rgba[i]*77+rgba[i+1]*150+rgba[i+2]*29)>>8;
   return pixels;
 }
-// Estimate exposure by luminance band. Sparse global samples are robust to a new dart.
+// Estimate how auto-exposure changed each brightness band. Darts cover too
+// little of the crop to move the median; interpolation avoids edges at band boundaries.
 function medianBin(bins,n){
   let total=0;
   for(let i=0;i<bins.length;i++){total+=bins[i];if(total>=n/2)return i;}
   return 0;
 }
-function exposureMap(a,b){
-  const bands=Array.from({length:8},()=>new Uint32Array(511)),all=new Uint32Array(511),sizes=new Uint32Array(8);
+function exposureMap(before,after){
+  const bands=Array.from({length:16},()=>new Uint32Array(511)),all=new Uint32Array(511),sizes=new Uint32Array(16);
   let count=0;
-  for(let i=0;i<a.length;i+=83){
-    const j=a[i]>>5,k=255+b[i]-a[i];bands[j][k]++;all[k]++;sizes[j]++;count++;
+  for(let i=0;i<before.length;i+=67){
+    const j=before[i]>>4,k=255+after[i]-before[i];bands[j][k]++;all[k]++;sizes[j]++;count++;
   }
   const fallback=medianBin(all,count)-255;
-  const shift=Int16Array.from(bands,(v,j)=>sizes[j]>=18?medianBin(v,sizes[j])-255:fallback);
-  return shift;
-}
-function movement(a,b,w){
-  const gain=exposureMap(a,b);let hits=0;
-  // A local mean suppresses uncorrelated sensor noise while preserving a moving shaft.
-  for(let i=w+1;i<a.length-w-1;i+=7){
-    const before=a[i]+a[i-1]+a[i+1]+a[i-w]+a[i+w]+a[i-w-1]+a[i+w+1];
-    const after=b[i]+b[i-1]+b[i+1]+b[i-w]+b[i+w]+b[i-w-1]+b[i+w+1];
-    if(Math.abs(after-before-7*gain[(before/7|0)>>5])>7*20)hits++;
+  const measured=Array.from(sizes.keys()).filter(j=>sizes[j]>=18);
+  const shifts=measured.map(j=>medianBin(bands[j],sizes[j])-255);
+  const lut=new Int16Array(256);
+  for(let i=0,k=0;i<256;i++){
+    const band=(i-8)/16;
+    while(k+1<measured.length&&band>measured[k+1])k++;
+    if(!measured.length)lut[i]=fallback;
+    else if(k+1===measured.length||band<=measured[k])lut[i]=shifts[k];
+    else lut[i]=Math.round(shifts[k]+(shifts[k+1]-shifts[k])*(band-measured[k])/(measured[k+1]-measured[k]));
   }
-  return hits*7;
+  return lut;
+}
+function movement(before,after,w){
+  if(before===after)return 0;
+  const shift=exposureMap(before,after);let hits=0;
+  // Sample small local averages so noise in individual dark pixels does not
+  // reset the timer. The offset changes per row to sample thin lines as well.
+  for(let y=2;y<after.length/w-2;y+=3){
+    for(let x=2+y%3;x<w-2;x+=4){
+      const i=y*w+x,a=before[i],b=before[i-1],c=before[i+1],d=before[i-w],e=before[i+w];
+      if(Math.abs(after[i]+after[i-1]+after[i+1]+after[i-w]+after[i+w]-a-b-c-d-e-shift[a]-shift[b]-shift[c]-shift[d]-shift[e])>65)hits++;
+    }
+  }
+  return hits*12;
 }
 function components(before,after,w,h){
-  const exposure=exposureMap(before,after),residuals=new Uint32Array(256);
+  const shift=exposureMap(before,after),residuals=new Uint32Array(256);
   let samples=0;
-  for(let i=0;i<before.length;i+=97){residuals[Math.min(255,Math.abs(after[i]-before[i]-exposure[before[i]>>5]))]++;samples++;}
-  const threshold=Math.max(24,medianBin(residuals,samples)*5.5);
+  for(let i=0;i<before.length;i+=97){residuals[Math.min(255,Math.abs(after[i]-before[i]-shift[before[i]]))]++;samples++;}
+  const noise=medianBin(residuals,samples);
+  const threshold=Math.max(9,noise*5+4);
   const tile=3,cols=Math.ceil(w/tile),rows=Math.ceil(h/tile);
   const counts=new Uint8Array(cols*rows),mask=new Uint8Array(w*h);
   let changes=0;
   for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
     const i=y*w+x;
-    if(Math.abs(after[i]-before[i]-exposure[before[i]>>5])>threshold){
+    if(Math.abs(after[i]-before[i]-shift[before[i]])>threshold){
       mask[i]=1;counts[(y/3|0)*cols+(x/3|0)]++;changes++;
     }
   }
-  if(changes>w*h*.085)return {groups:[],changes,large:true};
+  if(changes>w*h*.085)return {groups:[],changes,large:true,threshold,shift};
   const groups=[];
   for(let k=0;k<counts.length;k++){
     if(counts[k]<2)continue;
@@ -63,7 +77,7 @@ function components(before,after,w,h){
     }
     if(points.length>=8)groups.push(points);
   }
-  return {groups,changes,large:false};
+  return {groups,changes,large:false,threshold,shift};
 }
 function axes(points,w){
   let x=0,y=0;
@@ -76,9 +90,9 @@ function axes(points,w){
   for(const p of points){const t=(p%w-x)*u+(Math.floor(p/w)-y)*v;lo=Math.min(lo,t);hi=Math.max(hi,t);}
   return {x,y,u,v,lo,hi};
 }
-function fitDart(points,before,after,w,h,radius){
+function fitDart(points,before,after,w,radius,threshold,shift){
   const {x,y,u,v,lo,hi}=axes(points,w),length=hi-lo;
-  if(length<Math.max(14,.09*radius)||length>radius*1.35)return null;
+  if(length<Math.max(12,.065*radius)||length>radius*1.45)return null;
   const bins=Array.from({length:10},()=>({min:Infinity,max:-Infinity,n:0}));
   let strongEdges=0;
   for(const p of points){
@@ -86,12 +100,13 @@ function fitDart(points,before,after,w,h,radius){
     const bin=bins[Math.min(9,Math.floor((t-lo)/length*10))];
     bin.min=Math.min(bin.min,s);bin.max=Math.max(bin.max,s);bin.n++;
     const gradient=Math.abs(after[p-1]-after[p+1])+Math.abs(after[p-w]-after[p+w]);
-    const old=Math.abs(before[p-1]-before[p+1])+Math.abs(before[p-w]-before[p+w]);
-    if(gradient>old+19)strongEdges++;
+    const predicted=q=>before[q]+shift[before[q]];
+    const old=Math.abs(predicted(p-1)-predicted(p+1))+Math.abs(predicted(p-w)-predicted(p+w));
+    if(gradient>old+Math.max(6,threshold*.65))strongEdges++;
   }
   const widths=bins.map(b=>b.n?1+b.max-b.min:0);
   const maxWidth=Math.max(...widths);
-  if(widths.filter(n=>n>0).length<8||maxWidth>length*.60||points.length/length>radius*.16||strongEdges<Math.max(6,length*.17))return null;
+  if(widths.filter(n=>n>0).length<8||maxWidth>length*.52||points.length/length>radius*.16||strongEdges<Math.max(7,length*.23))return null;
   const left=(widths[1]+widths[2]+widths[3])/3,right=(widths[6]+widths[7]+widths[8])/3;
   if(Math.min(left,right)>Math.max(5,length*.20))return null;
   // Follow the narrow metal end locally. The centre of mass is pulled toward the flight.
@@ -108,7 +123,9 @@ function fitDart(points,before,after,w,h,radius){
     return {x:mx+extend*u,y:my+extend*v};
   }
   const reverse=right<left;
-  return {tip:end(reverse),other:end(!reverse),ambiguous:Math.max(left,right)<Math.min(left,right)*1.48+1,points};
+  const narrow=Math.min(left,right),wide=Math.max(left,right);
+  return {tip:end(reverse),other:end(!reverse),ambiguous:wide<narrow*1.5+1.6,
+    error:Math.max(2.5,radius*.014,narrow*.6),points};
 }
 function mergeFragments(groups,w,radius){
   const sorted=groups.sort((a,b)=>b.length-a.length),merged=[];
@@ -116,109 +133,149 @@ function mergeFragments(groups,w,radius){
     const b=axes(part,w);
     const target=merged.find(group=>{
       const a=group.axis,dx=b.x-a.x,dy=b.y-a.y,along=dx*a.u+dy*a.v;
-      const gap=Math.max(a.lo-along-b.hi,along+b.lo-a.hi);
-      return Math.abs(-dx*a.v+dy*a.u)<Math.max(3,radius*.025)&&gap<radius*.09&&Math.abs(a.u*b.u+a.v*b.v)>.83;
+      const direction=a.u*b.u+a.v*b.v;
+      const lo=direction>0?b.lo:-b.hi,hi=direction>0?b.hi:-b.lo;
+      const gap=Math.max(a.lo-along-hi,along+lo-a.hi);
+      return Math.abs(-dx*a.v+dy*a.u)<Math.max(3,radius*.025)&&gap<radius*.07&&Math.abs(direction)>.88;
     });
     if(target){target.points=target.points.concat(part);target.axis=axes(target.points,w);}
     else merged.push({points:part,axis:b});
   }
   return merged.map(g=>g.points);
 }
-export function identify(before,after,empty,w,h,cal){
-  const radius=boardRadius(cal.forward);
-  const {groups,changes,large}=components(before,after,w,h);
+function nearCropEdge(p,w,h){
+  return p.x<4||p.y<4||p.x>w-5||p.y>h-5;
+}
+
+export function identify(before,after,empty,w,h,cal,radius=boardRadius(cal.forward)){
+  const {groups,changes,large,threshold,shift}=components(before,after,w,h);
   if(large)return {kind:'blocked'};
   if(!groups.length||changes<16)return {kind:'none'};
-  const significant=mergeFragments(groups.filter(g=>g.length>=Math.max(8,radius*.045)),w,radius);
-  if(significant.some(g=>g.length>radius*radius*.105))return {kind:'blocked'};
-  const fits=significant.map(g=>fitDart(g,before,after,w,h,radius)).filter(Boolean);
-  // Do not silently discard a persistent change that is too ambiguous to score.
-  if(!fits.length)return {kind:significant.length?'uncertain':'none'};
-  const fit=fits[0];
-  const d0=exposureMap(empty,before),d1=exposureMap(empty,after);
-  let added=0,removed=0;
-  for(const i of fit.points){
-    const old=Math.abs(before[i]-empty[i]-d0[empty[i]>>5]),now=Math.abs(after[i]-empty[i]-d1[empty[i]>>5]);
-    if(now>old+15)added++;if(old>now+15)removed++;
-  }
-  if(added<12||removed>added*.85)return {kind:'removal'};
-  // A large second object (e.g. fingers in view) prevents automatic scoring.
-  if(significant.some(g=>g!==fit.points&&g.length>fit.points.length*.65&&!fits.some(f=>f.points===g)))return {kind:'blocked'};
-  if(fits.length>3)return {kind:'blocked'};
+  const significant=mergeFragments(groups.filter(g=>g.length>=Math.max(8,radius*.04)),w,radius);
+  if(significant.some(g=>g.length>radius*radius*.055)||significant.length>14)return {kind:'blocked'};
+  if(!significant.length)return {kind:'none'};
+  const oldShift=exposureMap(empty,before),newShift=exposureMap(empty,after);
   const classify=p=>scoreAt(mapPoint(cal.inverse,p));
-  const error=Math.max(2,radius*.016);
-  // Elke gevonden pijl krijgt een beste gok (eerste optie) en alternatieven voor een snelle correctie.
-  const darts=fits.map(f=>{
-    const candidates=new Set([classify(f.tip)]);
-    for(let i=0;i<16;i++){
-      const p=polar(error,i*22.5);
-      candidates.add(classify({x:f.tip.x+p.x,y:f.tip.y+p.y}));
+  const darts=[];
+  for(const group of significant){
+    let added=0,removed=0;
+    for(const i of group){
+      const a=empty[i],old=Math.abs(before[i]-a-oldShift[a]),now=Math.abs(after[i]-a-newShift[a]);
+      if(now>old+threshold*.65)added++;
+      if(old>now+threshold*.65)removed++;
     }
-    if(f.ambiguous)candidates.add(classify(f.other));
-    return {options:[...candidates].slice(0,4),tip:f.tip};
-  });
-  return {kind:'hit',darts,options:darts[0].options,tip:darts[0].tip};
+    // A hand taking out or moving darts can create perfectly dart-shaped
+    // differences. Compare every component with the known empty image.
+    if(removed>=Math.max(10,added*.55,group.length*.23))return {kind:'removal'};
+    if(added<Math.max(10,group.length*.35))continue;
+    const fit=fitDart(group,before,after,w,radius,threshold,shift);
+    if(!fit){
+      const shape=axes(group,w);
+      // Large solid regions usually correspond to occlusion or local shadows.
+      if(group.length>radius*1.6&&group.length/(shape.hi-shape.lo+1)>radius*.065)return {kind:'blocked'};
+      if(group.length>=Math.max(22,radius*.15))darts.push({tip:null,options:[],certain:false});
+      continue;
+    }
+    const tip=fit.tip,location=mapPoint(cal.inverse,tip);
+    const otherLocation=mapPoint(cal.inverse,fit.other);
+    if(Math.hypot(location.x,location.y)>210&&Math.hypot(otherLocation.x,otherLocation.y)>210)continue;
+    const options=new Set([classify(tip)]);
+    for(let i=0;i<16;i++){
+      const p=polar(fit.error,i*22.5);
+      options.add(classify({x:tip.x+p.x,y:tip.y+p.y}));
+    }
+    if(fit.ambiguous)options.add(classify(fit.other));
+    const certain=!fit.ambiguous&&options.size===1&&!nearCropEdge(tip,w,h)&&options.values().next().value!=='M';
+    darts.push({tip,options:[...options].slice(0,5),certain});
+  }
+  if(!darts.length)return {kind:'none'};
+  if(darts.length>3)return {kind:'blocked'};
+  if(darts.length>1)for(const dart of darts)dart.certain=false;
+  return {kind:'change',darts};
 }
+
 export function looksEmpty(empty,frame,w,h,radius){
   const {groups,changes,large}=components(empty,frame,w,h);
-  return !large&&changes<Math.max(50,w*h*.004)&&!groups.some(g=>g.length>=Math.max(10,radius*.08));
+  return !large&&changes<Math.max(65,w*h*.004)&&!groups.some(g=>g.length>=Math.max(10,radius*.09));
 }
+
+function sameChange(a,b,radius){
+  if(a.darts.length!==b.darts.length)return false;
+  return a.darts.every((dart,i)=>{
+    const other=b.darts[i];
+    if(!dart.tip||!other.tip)return dart.tip===other.tip;
+    return Math.hypot(dart.tip.x-other.tip.x,dart.tip.y-other.tip.y)<Math.max(3,radius*.025)&&
+      dart.options[0]===other.options[0];
+  });
+}
+
+function boardSamples(cal,w,h){
+  const indices=[];
+  for(const r of [45,80,127,148])for(let a=0;a<360;a+=12){
+    const p=mapPoint(cal.forward,polar(r,a)),x=Math.round(p.x),y=Math.round(p.y);
+    if(x>=0&&x<w&&y>=0&&y<h)indices.push(y*w+x);
+  }
+  return indices;
+}
+
 export class Detector{
   constructor(w,h,cal){
     this.w=w;this.h=h;this.cal=cal;
-    this.radius=boardRadius(cal.forward);
-    this.mode='arming';this.anchor=null;this.last=null;this.done=false;this.since=0;this.pending=null;this.hasDarts=false;this.nextAnalysis=0;
+    this.radius=boardRadius(cal.forward);this.samples=boardSamples(cal,w,h);
+    this.mode='arming';this.anchor=null;this.last=null;this.since=0;
+    this.nextAnalysis=0;this.candidate=null;this.occupied=false;this.emptySince=null;
   }
-  // Geeft terug hoe lang het beeld al stil staat (ms).
-  stable(frame,now){
-    // Camera noise and autofocus must not indefinitely prevent arming.
-    // Scale tolerance to the analysed image; larger movements still reset the timer.
-    const limit=Math.max(120,this.radius*.5,this.w*this.h*.001);
-    if(!this.anchor||movement(this.last,frame,this.w)>limit||movement(this.anchor,frame,this.w)>limit){
-      this.anchor=frame;this.since=now;this.done=false;
-    }
-    this.last=frame;return now-this.since;
+  resetMotion(){
+    this.anchor=null;this.last=null;this.candidate=null;this.emptySince=null;this.nextAnalysis=0;
   }
-  // Manual throws, corrections and camera interruptions need an explicit re-arm.
-  rebase(){this.mode='rebase';this.anchor=null;this.pending=null;}
-  waitEmpty(){this.mode='clear';this.anchor=null;this.pending=null;}
-  accept(endTurn=false){
-    this.pending=null;this.mode='live';
-    if(endTurn)this.waitEmpty();
+  waitEmpty(){
+    this.mode=this.empty?'clear':'arming';
+    this.resetMotion();
+  }
+  arm(frame,kind){
+    this.empty=frame;this.base=frame;this.occupied=false;
+    this.mode='live';this.emptySince=null;this.candidate=null;
+    return {kind};
   }
   step(frame,now){
-    const still=this.stable(frame,now);
-    // Tijdens het spel tellen we al na een korte rustmoment, zodat snel achter elkaar gooien lukt.
-    const need={arming:650,rebase:450,clear:380,live:220}[this.mode]??220;
-    if(still<need)return null;
-    if(this.mode==='arming'){
-      this.empty=frame;this.base=frame;this.hasDarts=false;this.mode='live';this.done=true;return {kind:'armed'};
+    const brightness=this.samples.map(i=>frame[i]).sort((a,b)=>a-b);
+    const darkest=brightness[Math.floor(brightness.length*.10)],lightest=brightness[Math.floor(brightness.length*.90)];
+    if(lightest<19||lightest-darkest<16){
+      this.resetMotion();
+      return {kind:'lowContrast'};
     }
+    const limit=Math.max(55,this.radius*.34,this.w*this.h*.00045);
+    if(!this.anchor||movement(this.last,frame,this.w)>limit||movement(this.anchor,frame,this.w)>limit){
+      this.anchor=frame;this.since=now;this.candidate=null;this.emptySince=null;
+    }
+    this.last=frame;
+    const still=now-this.since;
+    if(this.mode==='arming')return still>=475?this.arm(frame,'armed'):null;
+    if(still<(this.mode==='clear'?260:75)||now<this.nextAnalysis)return null;
+    this.nextAnalysis=now+62;
     if(this.mode==='clear'){
-      if(this.done)return null;
-      this.done=true;
-      if(!looksEmpty(this.empty,frame,this.w,this.h,this.radius))return null;
-      this.base=frame;this.empty=frame;this.hasDarts=false;this.mode='live';return {kind:'clear'};
+      if(looksEmpty(this.empty,frame,this.w,this.h,this.radius))return this.arm(frame,'clear');
+      return null;
     }
-    if(this.mode==='rebase'){
-      this.base=frame;this.mode='live';this.done=true;return {kind:'ready'};
+    if(this.occupied&&looksEmpty(this.empty,frame,this.w,this.h,this.radius)){
+      this.candidate=null;this.emptySince??=now;
+      return now-this.emptySince>=240?this.arm(frame,'empty'):null;
     }
-    // A stable return to the original empty board confirms physical removal.
-    // Check independently of `done`: the empty-board hold is longer than hit detection.
-    if(this.hasDarts&&looksEmpty(this.empty,frame,this.w,this.h,this.radius)&&!looksEmpty(this.empty,this.base,this.w,this.h,this.radius)){
-      if(still<650)return null;
-      this.base=frame;this.empty=frame;this.hasDarts=false;this.done=true;return {kind:'removed'};
+    this.emptySince=null;
+    const result=identify(this.base,frame,this.empty,this.w,this.h,this.cal,this.radius);
+    if(result.kind!=='change'){
+      this.candidate=null;
+      if(result.kind==='blocked')return result;
+      return result.kind==='none'?{kind:'unchanged'}:null;
     }
-    // A small dart can change too few pixels to reset the movement detector.
-    // Recheck the stable image periodically against the last accepted board.
-    if(this.done&&now<this.nextAnalysis)return null;
-    this.done=true;this.nextAnalysis=now+400;
-    const proposal=identify(this.base,frame,this.empty,this.w,this.h,this.cal);
-    if(proposal.kind==='hit'){
-      // Meteen verder: de nieuwe toestand is direct het referentiebeeld voor de volgende pijl.
-      const result={...proposal,before:this.base,after:frame};
-      this.base=frame;this.hasDarts=true;return result;
+    if(!this.candidate||!sameChange(this.candidate,result,this.radius)){
+      this.candidate={...result,at:now};
+      return null;
     }
-    return proposal.kind==='blocked'||proposal.kind==='uncertain'?proposal:proposal.kind==='none'?{kind:'unchanged'}:null;
+    const wait=result.darts.some(d=>!d.tip)?220:60;
+    if(now-this.candidate.at<wait)return null;
+    const before=this.base;
+    this.base=frame;this.occupied=true;this.candidate=null;
+    return {...result,before,after:frame};
   }
 }

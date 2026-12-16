@@ -15,3 +15,10 @@ h1,h2,h3,p{margin:0}h1,h2,h3,.num,.display{font-family:Barlow,'Arial Narrow',san
 .zoombar{display:flex;align-items:center;gap:6px;margin:10px 0;flex-wrap:wrap}.zoombar .note{margin-right:4px;color:var(--muted)}.zoombar button{min-width:46px;padding:8px 10px}
 
 .alts{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:9px}.alts span{font-size:13px;color:var(--muted)}.alts button{padding:8px 13px;min-height:40px;font-weight:700}
+.visit-score{grid-column:1/-1;color:var(--muted);font-size:14px;line-height:1.55}
+.visit-score b{color:var(--ink);font-variant-numeric:tabular-nums}
+.darts .review-dart{border-color:#ffcb59;color:#ffdf91}
+.scorecard>.note{grid-column:1/-1}
+.feedback .last-visit{margin-top:8px}
+.viewport.calibrate canvas{touch-action:none}
+button:disabled{opacity:.55;cursor:default}

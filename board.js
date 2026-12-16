@@ -41,7 +41,7 @@ export function homography(from,to) {
 }
 export function calibrate(points,w,h) {
   const p=points.slice(0,4);
-  if(p.length!==4) throw Error('Duid de vier kruisingen aan.');
+  if(p.length!==4||!p.every(q=>Number.isFinite(q.x)&&Number.isFinite(q.y))) throw Error('Duid de vier kruisingen aan.');
   const forward=homography(reference,p),inverse=homography(p,reference);
   // Check winding, scale and coverage independently of the fitted correspondences.
   for(let i=0;i<4;i++){
@@ -50,10 +50,10 @@ export function calibrate(points,w,h) {
     if(Math.hypot(a.x-b.x,a.y-b.y)<Math.max(40,Math.max(w,h)*.03)) throw Error('Zet de gsm dichterbij. Het bord is te klein in beeld.');
   }
   const bull=points[4]?mapPoint(inverse,points[4]):{x:0,y:0};
-  if(Math.hypot(bull.x,bull.y)>6.5) throw Error('De bull past niet op het berekende middelpunt. Duid de kruisingen opnieuw aan.');
+  if(!Number.isFinite(bull.x)||!Number.isFinite(bull.y)||Math.hypot(bull.x,bull.y)>6.5) throw Error('De bull past niet op het berekende middelpunt. Duid de kruisingen opnieuw aan.');
   for(let a=0;a<360;a+=5){
     const q=mapPoint(forward,polar(188,a));
-    if(q.x<0||q.y<0||q.x>w||q.y>h) throw Error('Breng ook de cijferring volledig in beeld.');
+    if(!Number.isFinite(q.x)||!Number.isFinite(q.y)||q.x<0||q.y<0||q.x>w||q.y>h) throw Error('Breng ook de cijferring volledig in beeld.');
   }
   return {forward,inverse};
 }
