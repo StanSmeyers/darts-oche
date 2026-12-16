@@ -22,3 +22,21 @@ h1,h2,h3,p{margin:0}h1,h2,h3,.num,.display{font-family:Barlow,'Arial Narrow',san
 .feedback .last-visit{margin-top:8px}
 .viewport.calibrate canvas{touch-action:none}
 button:disabled{opacity:.55;cursor:default}
+/* The camera host stays attached while the screen switches between calibration and play. */
+#viewGrid #camhost{grid-area:camera}
+#viewGrid #camhost[hidden]{display:none}
+#viewGrid #viewRight{min-width:0}
+#viewGrid.camgrid{grid-template-areas:"camera help"}
+#viewGrid.camgrid #viewRight{grid-area:help}
+#viewGrid.camgrid #viewLeft{display:none}
+#viewGrid.scoregrid{grid-template-areas:"score opponent" "score camera";grid-template-rows:auto 1fr;align-items:start}
+#viewGrid.scoregrid #viewLeft{grid-area:score;min-width:0}
+#viewGrid.scoregrid #viewRight{grid-area:opponent}
+@media(max-width:700px){
+  #viewGrid.camgrid{grid-template-areas:"camera" "help"}
+  #viewGrid.scoregrid{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"score score" "opponent camera";grid-template-rows:auto auto}
+}
+@media(orientation:landscape) and (max-height:600px){
+  #viewGrid.camgrid{grid-template-areas:"camera help"}
+  #viewGrid.scoregrid{grid-template-areas:"score opponent" "score camera";grid-template-rows:auto 1fr}
+}

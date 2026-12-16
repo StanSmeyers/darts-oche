@@ -169,6 +169,21 @@ test('automatische bordkalibratie vindt het schuine testbord en de 20',()=>{
   }
 });
 
+test('bordherkenning bij een warme kleurzweem en een verbleekte groene ring',()=>{
+  const gains=[.82,.59,.46];
+  const warmed=new Uint8Array(colourBoard.length);
+  for(let i=0;i<colourBoard.length;i+=4){
+    const sample=colourBoard.slice(i,i+3);
+    const faded=sample[0]===palette.green[0]&&sample[1]===palette.green[1]?[78,110,66]:sample;
+    for(let c=0;c<3;c++)warmed[i+c]=Math.round(faded[c]*gains[c]);
+    warmed[i+3]=255;
+  }
+  const grid=findBoard(warmed,width,height);
+  assert.ok(grid,'Het bord blijft herkenbaar bij warm, gedimd licht.');
+  assert.equal(scoreAt(mapPoint(orientTwenty(grid.cal,projected(0,-140),width,height).cal.inverse,projected(0,-103))),'T20');
+  assert.equal(findBoard(new Uint8Array(warmed.length).fill(60),width,height),null);
+});
+
 test('drie snelle darts onder twee lichtniveaus, geen dubbels, geen worp bij wegnemen',()=>{
   for(const light of [1,.42]){
     const detector=new Detector(width,height,cal);

@@ -6,11 +6,26 @@ const median=values=>values.length?values.sort((a,b)=>a-b)[values.length>>1]:NaN
 const centre={x:0,y:0};
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const maskBuffer={size:0,data:null};
-function colourMask(rgba,w,h){
+function lightingGains(rgba){
+  const red=[],blue=[];
+  // Sample low-saturation areas to estimate the colour of the illumination.
+  for(let i=0;i<rgba.length;i+=1028){
+    const g=rgba[i+1];
+    if(g<18||g>230)continue;
+    const r=rgba[i]/g,b=rgba[i+2]/g;
+    if(r>=.60&&r<=1.72&&b>=.48&&b<=1.55){red.push(r);blue.push(b);}
+  }
+  if(red.length<32)return null;
+  const r=median(red),b=median(blue);
+  if(Math.abs(r-1)<.09&&Math.abs(b-1)<.09)return null;
+  return {red:1/r,blue:1/b};
+}
+
+function colourMask(rgba,w,h,gains){
   if(maskBuffer.size!==w*h){maskBuffer.size=w*h;maskBuffer.data=new Uint8Array(w*h);}
-  const mask=maskBuffer.data;
+  const mask=maskBuffer.data,red=gains?.red??1,blue=gains?.blue??1;
   for(let i=0;i<mask.length;i++){
-    const j=i*4,r=rgba[j],g=rgba[j+1],b=rgba[j+2];
+    const j=i*4,r=rgba[j]*red,g=rgba[j+1],b=rgba[j+2]*blue;
     if(r-g>Math.max(7,.17*r)&&r-b>8&&g-b<(r-g)*.85)mask[i]=1;
     else if(g-r>Math.max(4,.09*g)&&g-b>Math.max(3,.06*g))mask[i]=2;
     else mask[i]=0;
@@ -25,14 +40,16 @@ function bullCandidates(mask,w,h){
   const maxSize=Math.min(w,h)*.085;
   for(let i=0;i<mask.length;i++){
     const colour=mask[i];if(!colour||seen[i])continue;
-    let x0=w,x1=0,y0=h,y1=0,sx=0,sy=0,pos=0,n=1;
-    stack[0]=i;seen[i]=1;
+    let x0=w,x1=0,y0=h,y1=0,sx=0,sy=0,pos=0,n=0;
+    const add=q=>{if(mask[q]===colour&&!seen[q]){stack[n++]=q;seen[q]=1;}};
+    add(i);
     while(pos<n){
       const p=stack[pos++],x=p%w,y=(p/w)|0;
       sx+=x;sy+=y;x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1);
-      for(const q of [x?p-1:-1,x<w-1?p+1:-1,p-w,p+w]){
-        if(q>=0&&q<mask.length&&mask[q]===colour&&!seen[q]){stack[n++]=q;seen[q]=1;}
-      }
+      if(x>0)add(p-1);
+      if(x<w-1)add(p+1);
+      if(y>0)add(p-w);
+      if(y<h-1)add(p+w);
     }
     const a=x1-x0+1,b=y1-y0+1;
     if(n<6||Math.max(a,b)>maxSize||Math.min(a,b)<2||Math.max(a,b)>Math.min(a,b)*3||n<a*b*.30)continue;
@@ -210,18 +227,33 @@ function agreement(matrix,mask,w,h){
 }
 function gridAtBull(mask,rgba,w,h,bull){
   const first=Array.from({length:360},(_,i)=>ringPair(mask,w,h,bull,i));
-  if(first.filter(r=>r?.c===2).length<65)return null;
+  if(first.filter(Boolean).length<145)return null;
   const distances=first.map((_,i)=>{
     const nearby=[];
     for(let k=-27;k<=27;k+=2){
-      const r=first[(i+k+360)%360];if(r?.c===2)nearby.push(r.d);
+      const r=first[(i+k+360)%360];if(r)nearby.push(r.d);
     }
     return median(nearby);
   });
   const rays=distances.map((d,i)=>d?ringPair(mask,w,h,bull,i,d):null);
   if(rays.filter(Boolean).length<155)return null;
-  let edges=boundaries(singleSectors(rgba,w,h,bull,distances));
-  if(edges.length!==20)edges=boundaries(rays);
+  const coloured=fitEdges(boundaries(rays),rays,mask,w,h,bull);
+  if(coloured)return coloured;
+  const edges=boundaries(singleSectors(rgba,w,h,bull,distances));
+  if(edges.length!==20)return null;
+  // Some boards place the green band in the darker singles. Compare with
+  // observed ring colours before using luminance transitions as wires.
+  let complementary=0;
+  for(let j=0;j<20;j++){
+    const edge=edges[j],arc=(edges[(j+1)%20].angle-edge.angle+360)%360;
+    const sample=rays[Math.round(edge.angle+arc/2)%360];
+    if(sample)complementary+=sample.c===edge.following?-1:1;
+  }
+  if(complementary>0)for(const edge of edges)edge.following=3-edge.following;
+  return fitEdges(edges,rays,mask,w,h,bull);
+}
+
+function fitEdges(edges,rays,mask,w,h,bull){
   if(edges.length!==20)return null;
   let start=0,closest=Infinity;
   for(let j=0;j<20;j++){
@@ -257,15 +289,22 @@ function gridAtBull(mask,rgba,w,h,bull){
   const points=reference.map(p=>mapPoint(matrix,p));
   try{return {points,cal:calibrate(points,w,h)};}catch{return null;}
 }
-export function findBoard(rgba,w,h){
-  if(!rgba||rgba.length!==w*h*4)return null;
-  const mask=colourMask(rgba,w,h);
+function scanBoard(rgba,w,h,gains){
+  const mask=colourMask(rgba,w,h,gains);
   for(const bull of bullCandidates(mask,w,h)){
-    const grid=gridAtBull(mask,rgba,w,h,bull);if(grid)return grid;
+    const grid=gridAtBull(mask,rgba,w,h,bull);
+    if(grid)return grid;
   }
   return null;
 }
-export function sameGrid(a,b,w,h){
+export function findBoard(rgba,w,h){
+  if(!rgba||rgba.length!==w*h*4)return null;
+  const grid=scanBoard(rgba,w,h);
+  if(grid)return grid;
+  const gains=lightingGains(rgba);
+  return gains?scanBoard(rgba,w,h,gains):null;
+}
+export function sameGrid(a,b){
   // Two scans must agree to within a small fraction of the board, however big it is in the frame.
   return Boolean(a&&b&&a.points.every((p,i)=>distance(p,b.points[i])<Math.max(2.5,boardRadius(a.cal.forward)*.025)));
 }

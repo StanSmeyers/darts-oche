@@ -17,7 +17,8 @@ let detector=null,gate='live',feedback='',lastTip=null,wake=null,wakeGeneration=
 let saveSamples=read('samples',false),sampleJobs=Promise.resolve(),exampleSession=0;
 let savedGeometry=read('geometry',null),alignmentNote='',waitingMessage='';
 let alignmentMode='search',lastScan=0,lastGrid=null,previousGrid=null,lockedGrid=null,scanGap=150,roiPlan=null,armingTimer=null,armingFrames=0;
-const cam=new Camera(frameTick,message=>suspend(message));
+let cameraAttempt=0,lastRecovery=-Infinity,hiddenAt=null,waitingForCamera=false,searchStarted=0;
+const cam=new Camera(frameTick,cameraLost,cameraResized);
 const currentVisit=s=>s.history.at(-1)?.closed?null:s.history.at(-1);
 const reviewLabel=d=>d.code===null?'Controleren':label(d.code,true);
 const contrastMessage='Te weinig contrast op het bord. Zorg voor gelijkmatig licht en een scherp beeld.';
@@ -63,7 +64,7 @@ window.addEventListener('storage',e=>{
   }
 });
 function home(){
-  page='home';flow='';detector=null;gate='live';clearTimeout(armingTimer);cam.stop();rest();game=null;
+  page='home';flow='';detector=null;gate='live';cameraAttempt++;waitingForCamera=false;lastRecovery=-Infinity;clearTimeout(armingTimer);cam.stop();rest();game=null;
   main.innerHTML=(match?'<button class="tile resume" id="resume"><span class="glyph">'+icon('play')+'</span><span><strong>'+(replay(match).winner===null?'Wedstrijd hervatten':'Wedstrijd bekijken')+'</strong><small>'+esc(match.names.join(' tegen '))+' · leg '+replay(match).leg+'</small></span>'+icon('chev')+'</button>':'')+
   '<section class="hero"><img class="heroart" src="./assets/board.webp" alt=""><div class="herotext"><span class="badge">501 · Dubbel uit</span><h1>Klaar voor<br>de oche?</h1><p>Jij gooit. Je gsm telt mee en toont je checkout.</p><button class="primary" id="new">Nieuwe wedstrijd '+icon('arrow')+'</button></div></section>'+
   '<div class="homelower"><section class="panel"><div class="guidehead"><h2>Zo speel je met camera</h2></div><div class="steps">'+
@@ -100,46 +101,85 @@ function resume(m){
   if(replay(m).winner!==null){game=m;gate='finished';feedback='Wedstrijd afgelopen.';startPlay();return;}
   prepare(m,'resume');
 }
-function prepare(m,purpose){
+function cameraLayout(){
+  if($('#viewGrid'))return;
+  main.innerHTML='<div id="viewHead"></div><div id="viewGrid"><div id="viewLeft"></div><div id="viewRight"></div><div id="camhost"></div></div><div id="viewFoot"></div>';
+  cam.mount($('#camhost'));
+}
+function prepare(m,purpose,{reuse=true,notice='',geometry=savedGeometry,recover=false}={}){
   upgradeMatch(m);
   game=m;flow=purpose;page='cal';gate='paused';detector=null;cal=null;points=[];alignmentNote='';
-  alignmentMode='opening';lastGrid=previousGrid=lockedGrid=null;lastScan=-Infinity;roiPlan=null;cam.setRoi(null);cam.minGap=0;
-  rest();main.innerHTML='<div class="setuphead"><button id="back" class="startlink">'+icon('back',16)+'Start</button><h1>Richt je camera</h1><p class="muted">Zet je gsm vast. Breng het lege bord volledig in beeld, met het getal 20 bovenaan.</p></div><div class="camgrid"><div id="camhost"></div><section class="panel camhelp" id="camhelp"></section></div>';
-  cam.mount($('#camhost'));cam.el.classList.remove('calibrate');cam.ink();cam.overlay.onclick=null;on('back',home);
-  openCamera();
+  alignmentMode='opening';lastGrid=previousGrid=lockedGrid=null;lastScan=-Infinity;roiPlan=null;
+  cam.setRoi(null);cam.minGap=Infinity;clearTimeout(armingTimer);stopGridEdit();
+  rest();cameraLayout();
+  $('#viewHead').innerHTML='<div class="setuphead"><button id="back" class="startlink">'+icon('back',16)+'Start</button><h1>Richt je camera</h1><p class="muted">Zet je gsm vast. Breng het lege bord volledig in beeld, met het getal 20 bovenaan.</p></div>';
+  $('#viewGrid').className='camgrid';
+  $('#viewLeft').innerHTML='';
+  $('#viewRight').innerHTML='<section class="panel camhelp" id="camhelp"></section>';
+  $('#viewFoot').innerHTML='';
+  const host=$('#camhost');host.className='';host.hidden=false;host.querySelector('.cameraLabel')?.remove();
+  cam.el.classList.remove('calibrate');cam.ink();cam.overlay.onclick=null;on('back',home);
+  openCamera({reuse,notice,geometry,recover});
 }
-async function openCamera(){
-  $('#camhelp').innerHTML='<h2>Camera openen…</h2><p class="muted">Geef toestemming voor de achtercamera van je gsm.</p>';
+function captureGeometry(){
+  if(!cal||!cam.width)return savedGeometry;
+  return {aspect:cam.width/cam.height,zoom:cam.zoom,points:points.map(p=>({x:p.x/cam.width,y:p.y/cam.height}))};
+}
+function previousCalibration(geometry){
+  if(!geometry||!Array.isArray(geometry.points)||Math.abs(geometry.zoom-cam.zoom)>.05||
+    Math.abs(Math.log(geometry.aspect/(cam.width/cam.height)))>.028)return null;
+  const ps=geometry.points.slice(0,5).map(p=>({x:p.x*cam.width,y:p.y*cam.height}));
+  try{return {cal:calibrate(ps,cam.width,cam.height),points:ps};}catch{return null;}
+}
+async function openCamera({reuse=false,notice='',geometry=savedGeometry,recover=false}={}){
+  const operation=++cameraAttempt;
+  alignmentMode='opening';waitingForCamera=false;
+  const current=()=>page==='cal'&&operation===cameraAttempt;
+  $('#camhelp').innerHTML='<h2>'+(recover?'Camera opnieuw verbinden…':'Camera openen…')+'</h2><p class="muted">'+esc(notice||'Geef toestemming voor de achtercamera van je gsm.')+'</p>';
   try{
-    if(!await cam.start()||page!=='cal')return;
-    if(savedGeometry&&savedGeometry.zoom&&cam.zoomRange){await cam.setZoom(savedGeometry.zoom);if(page!=='cal')return;}
-    const sameZoom=Math.abs((savedGeometry&&savedGeometry.zoom||1)-cam.zoom)<.05;
-    if(savedGeometry&&sameZoom&&Array.isArray(savedGeometry.points)&&Math.abs(savedGeometry.aspect-cam.width/cam.height)<.025){
-      const ps=savedGeometry.points.slice(0,5).map(p=>({x:p.x*cam.width,y:p.y*cam.height}));
-      try{previousGrid={cal:calibrate(ps,cam.width,cam.height),points:ps};}catch{previousGrid=null;}
+    if(!(reuse&&cam.active)){
+      if(!await cam.start()||!current())return;
+      if(geometry?.zoom&&cam.zoomRange){
+        await cam.setZoom(geometry.zoom);
+        if(!current())return;
+      }
     }
-    searchBoard();
+    cam.minGap=Infinity;
+    previousGrid=previousCalibration(geometry);
+    if(previousGrid)showGrid(previousGrid,recover?'Camera hersteld · controleer je raster':'Vorig raster controleren');
+    else searchBoard(notice);
   }catch(err){
-    if(page!=='cal')return;
-    cam.stop();$('#camhelp').innerHTML='<h2>Camera niet beschikbaar</h2><p class="error">'+esc(cameraMessage(err))+'</p>'+action('Opnieuw proberen','retry','primary','camera');on('retry',openCamera);
+    if(!current())return;
+    cam.stop();
+    cameraRetry(cameraMessage(err),geometry);
   }
 }
-function searchBoard(){
+function cameraRetry(message,geometry){
+  alignmentMode='interrupted';
+  $('#camhelp').innerHTML='<h2>Camera niet beschikbaar</h2><p class="error">'+esc(message)+'</p>'+action('Camera opnieuw openen','retry','primary','camera');
+  if(flow==='resume')$('#camhelp').insertAdjacentHTML('beforeend',action('Verder zonder cameradetectie','manualGame'));
+  on('retry',()=>openCamera({geometry}));
+  on('manualGame',()=>{gate='paused';waitingMessage=message;startPlay();});
+}
+function searchBoard(notice=''){
   stopGridEdit();
-  alignmentMode='search';points=[];cal=null;lastGrid=lockedGrid=null;lastScan=-Infinity;
+  alignmentMode='search';points=[];cal=null;lastGrid=lockedGrid=null;lastScan=-Infinity;searchStarted=performance.now();scanGap=150;
   cam.ink();cam.overlay.onclick=null;cam.el.classList.remove('calibrate');cam.setRoi(null);roiPlan=null;cam.minGap=scanGap;
   const levels=cam.zoomRange?[1,1.5,2,3,4].filter(z=>z>=cam.zoomRange.min-.01&&z<=cam.zoomRange.max+.01):[];
   const zoomBar=levels.length>1?'<div class="zoombar"><span class="note">Zoom</span>'+levels.map(z=>action(z+'×','zoom'+String(z).replace('.','_'),Math.abs(cam.zoom-z)<.05?'primary':'sub')).join('')+'</div>':'';
-  $('#camhelp').innerHTML='<h2>Bord zoeken…</h2><p>Houd het bord stil in beeld. Het mag van ver of schuin zijn, als het hele bord en de cijferring maar zichtbaar zijn.</p><div class="signal" id="searchHint" role="status">Zorg dat de cijfers en draden scherp zijn.</div>'+zoomBar+'<div class="actions">'+(previousGrid?action('Gebruik vorige indeling','previous'):'')+action('Zelf uitlijnen','align')+'</div>';
+  $('#camhelp').innerHTML='<h2>Bord zoeken…</h2><p>Houd het lege bord stil in beeld. Kies Zelf uitlijnen als je het bord ziet en de app het raster nog niet vindt.</p><div class="signal" id="searchHint" role="status">'+esc(notice||'Zorg dat de cijfers en draden scherp zijn.')+'</div>'+zoomBar+'<div class="actions">'+(previousGrid?action('Gebruik vorige indeling','previous'):'')+action('Zelf uitlijnen','align')+'</div>';
   on('align',alignment);on('previous',()=>showGrid(previousGrid,'Vorige indeling'));
-  for(const z of levels)on('zoom'+String(z).replace('.','_'),async()=>{if(await cam.setZoom(z)){previousGrid=null;lastGrid=null;searchBoard();}});
+  for(const z of levels)on('zoom'+String(z).replace('.','_'),async()=>{
+    const operation=cameraAttempt;
+    if(await cam.setZoom(z)&&page==='cal'&&operation===cameraAttempt){previousGrid=null;searchBoard();}
+  });
 }
 function showGrid(grid,title){
   stopGridEdit();
-  cam.minGap=1e9;alignmentMode='check';cal=grid.cal;points=grid.points;lockedGrid=grid;
+  cam.minGap=Infinity;alignmentMode='check';cal=grid.cal;points=grid.points;lockedGrid=grid;
   cam.overlay.onclick=null;cam.el.classList.remove('calibrate');paintOverlay(cam.ink(),cal.forward);
   $('#camhelp').innerHTML='<h2>'+title+'</h2><p>Ligt het groene raster op de draden en staat de groene 20 bij jouw 20?</p><p class="note">Start met een leeg bord. Gooi zodra je “Klaar om te gooien” ziet.</p><div class="actions">'+action(flow==='new'?'Start wedstrijd':'Hervat wedstrijd','startCam','primary','play')+action('Raster aanpassen','editGrid')+action('20 verplaatsen','turn20')+action('Opnieuw zoeken','scan')+(title==='Indeling controleren'?action('Laatste punt wijzigen','adjust'):'')+'</div>';
-  on('startCam',launchCameraGame);on('scan',searchBoard);on('turn20',chooseTwenty);on('editGrid',editGrid);
+  on('startCam',launchCameraGame);on('scan',()=>searchBoard());on('turn20',chooseTwenty);on('editGrid',editGrid);
   on('adjust',()=>{const count=points.length===5?4:3;cal=null;lockedGrid=null;points=points.slice(0,count);alignmentNote='';manualView();});
 }
 function screenPoint(event){
@@ -181,7 +221,7 @@ function editGrid(){
 }
 function chooseTwenty(){
   stopGridEdit();
-  cam.minGap=1e9;alignmentMode='orientation';cam.el.classList.add('calibrate');
+  cam.minGap=Infinity;alignmentMode='orientation';cam.el.classList.add('calibrate');
   $('#camhelp').innerHTML='<h2>Tik in vak 20</h2><p>Tik op het livebeeld midden in het vak onder het echte getal 20.</p>'+action('Terug','cancel20');
   on('cancel20',()=>showGrid(lockedGrid,'Indeling controleren'));
   cam.overlay.onclick=e=>{
@@ -194,12 +234,12 @@ function alignment(){
   cal=null;points=[];lastGrid=lockedGrid=null;alignmentNote='';manualView();
 }
 function manualView(){
-  cam.minGap=1e9;alignmentMode='manual';cam.el.classList.add('calibrate');
+  cam.minGap=Infinity;alignmentMode='manual';cam.el.classList.add('calibrate');
   const ctx=cam.ink(),i=points.length;
   const u=cam.unit;ctx.font='bold '+13*u+'px sans-serif';
   points.forEach((p,k)=>{ctx.beginPath();ctx.arc(p.x,p.y,5*u,0,2*Math.PI);ctx.fillStyle='#ffdc60';ctx.fill();ctx.fillText(String(k+1),p.x+7*u,p.y-4*u);});
   $('#camhelp').innerHTML='<div class="miniGuide">'+guide(i)+'</div><span class="eyebrow">Punt '+(i+1)+' van 5</span><h2>'+(i<4?'Tussen '+marks[i]:'Midden van de bullseye')+'</h2><p>'+(i<4?'Tik waar de draad tussen '+marks[i]+' de <strong>buitenkant van de dubbelring</strong> raakt.':'Tik op het exacte midden van de bullseye om de uitlijning te controleren.')+' Kijk naar het gele rondje op het voorbeeld.</p>'+(alignmentNote?'<p class="error">'+esc(alignmentNote)+'</p>':'')+'<div class="actions">'+(i?action('Vorig punt','undo'):'')+action('Automatisch zoeken','scan')+'</div>';
-  on('undo',()=>{points.pop();alignmentNote='';manualView();});on('scan',searchBoard);
+  on('undo',()=>{points.pop();alignmentNote='';manualView();});on('scan',()=>searchBoard());
   cam.overlay.onclick=e=>{
     points.push(screenPoint(e));alignmentNote='';
     if(points.length===5){
@@ -211,7 +251,7 @@ function manualView(){
 }
 function launchCameraGame(){
   if(!cam.stream||!cal)return;
-  savedGeometry={aspect:cam.width/cam.height,zoom:cam.zoom,points:points.map(p=>({x:p.x/cam.width,y:p.y/cam.height}))};write('geometry',savedGeometry);
+  savedGeometry=captureGeometry();write('geometry',savedGeometry);
   if(flow==='new')queueSample(()=>discardTemporary());
   detector=makeDetector();lastTip=null;gate='arming';
   feedback='Houd het lege bord even stil.';persist();startPlay();
@@ -224,12 +264,19 @@ function makeDetector(){
   return new Detector(roiPlan.cw,roiPlan.ch,cropCal(cal,roiPlan));
 }
 function startPlay(){
-  // Keep the live video in the document while replacing the calibration screen.
-  // Removing it can interrupt playback in iOS Safari.
-  if(game.mode==='camera'&&cam.stream&&cam.el.isConnected)cam.mount(document.body);
-  page='play';keepAwake();
-  main.innerHTML='<div class="between playtop"><h1 id="matchtitle"></h1><span id="status" class="status"></span></div><div class="scoregrid"><section class="panel scorecard" id="score"></section><div class="sidepanel"><section class="panel opponent" id="opponent"></section><div id="gamecam"></div></div></div><div id="message" aria-live="polite"></div><div id="controls"></div>';
-  if(game.mode==='camera'&&cam.stream){$('#gamecam').className='compactcam';cam.mount($('#gamecam'));$('#gamecam').insertAdjacentHTML('beforeend','<div class="cameraLabel">'+icon('camera',14)+'<button id="recal" class="linkbtn">Bord controleren</button></div>');cam.overlay.onclick=null;on('recal',()=>prepare(game,'resume'));}
+  cameraLayout();page='play';keepAwake();
+  $('#viewHead').innerHTML='<div class="between playtop"><h1 id="matchtitle"></h1><span id="status" class="status"></span></div>';
+  $('#viewGrid').className='scoregrid';
+  $('#viewLeft').innerHTML='<section class="panel scorecard" id="score"></section>';
+  $('#viewRight').innerHTML='<section class="panel opponent" id="opponent"></section>';
+  $('#viewFoot').innerHTML='<div id="message" aria-live="polite"></div><div id="controls"></div>';
+  const host=$('#camhost');
+  host.className='compactcam';host.hidden=game.mode!=='camera'||!cam.active;
+  host.querySelector('.cameraLabel')?.remove();
+  if(!host.hidden){
+    host.insertAdjacentHTML('beforeend','<div class="cameraLabel">'+icon('camera',14)+'<button id="recal" class="linkbtn">Bord controleren</button></div>');
+    cam.overlay.onclick=null;on('recal',()=>prepare(game,'resume',{geometry:captureGeometry()}));
+  }
   renderGame();
   if(gate==='arming')watchArming();
 }
@@ -326,19 +373,21 @@ function frameTick(frame,now,rgba){
     const t0=performance.now(),grid=findBoard(rgba,cam.width,cam.height);
     // Scan as often as the phone can afford: faster phones lock on sooner.
     scanGap=Math.max(120,(performance.now()-t0)*1.3);cam.minGap=scanGap;
-    if(grid&&sameGrid(grid,lastGrid,cam.width,cam.height)){
+    const lastTwenty=lastGrid&&mapPoint(lastGrid.cal.forward,polar(140,0));
+    const alignedGrid=grid&&lastTwenty&&orientTwenty(grid.cal,lastTwenty,cam.width,cam.height);
+    if(grid&&(sameGrid(grid,lastGrid)||sameGrid(alignedGrid,lastGrid))){
       // Preserve a previously corrected 20 only when its whole grid still coincides.
       if(previousGrid){
         const twenty=mapPoint(previousGrid.cal.forward,polar(140,0));
         const aligned=orientTwenty(grid.cal,twenty,cam.width,cam.height);
-        if(sameGrid(aligned,previousGrid,cam.width,cam.height)){showGrid(aligned,'Bord gevonden');return;}
+        if(sameGrid(aligned,previousGrid)){showGrid(aligned,'Bord gevonden');return;}
       }
       showGrid(grid,'Bord gevonden');return;
     }
     lastGrid=grid;
     const hint=$('#searchHint');if(!hint)return;
     let sum=0,n=0;for(let i=0;i<frame.length;i+=89){sum+=frame[i];n++;}
-    hint.textContent=grid?'Bord in beeld. Houd je gsm nog even stil.':sum/n<43?'Weinig licht. Verlicht het bord beter.':sum/n>221?'Vermijd tegenlicht.':'Zorg dat het hele bord in beeld is. Zijn rood en groen duidelijk zichtbaar?';
+    hint.textContent=grid?'Bord in beeld. Houd je gsm nog even stil.':now-searchStarted>4000?'Je camera geeft beeld. Het bord is nog niet automatisch gevonden. Kies Zelf uitlijnen als je de draden duidelijk ziet.':sum/n<43?'Weinig licht. Verlicht het bord beter.':sum/n>221?'Vermijd tegenlicht.':'Zorg dat het hele bord in beeld is. Zijn rood en groen duidelijk zichtbaar?';
     return;
   }
   if(page!=='play'||!detector||document.hidden||['paused','finished','hold'].includes(gate))return;
@@ -385,7 +434,7 @@ function nextTurn(){
   gate=s.winner===null?'live':'finished';feedback=game.mode==='camera'?'Klaar om te gooien':'Kies een vak voor je volgende worp.';
   if(s.winner!==null){
     rest();cam.stop();detector=null;
-    const host=$('#gamecam');if(host){host.innerHTML='';host.className='';}
+    $('#camhost').hidden=true;
   }
   if(detector&&cal){lastTip=null;paintOverlay(cam.ink(),cal.forward);}
   renderGame();
@@ -415,21 +464,40 @@ function resolveReview(visitId,dartId,code){
   }
   dismiss();persist();renderGame();
 }
-function suspend(message){
+function cameraLost(message){
   if(!['play','cal'].includes(page)||game?.mode!=='camera'||gate==='finished')return;
-  dismiss();clearTimeout(armingTimer);cam.stop();rest();detector=null;
-  waitingMessage=message+' Maak het bord leeg en controleer de positie voor je verder speelt.';
-  if(page==='cal'){
-    $('#camhelp').innerHTML='<h2>Camera onderbroken</h2><p>'+esc(message)+'</p>'+action('Camera openen','retry','primary');on('retry',()=>prepare(game,flow));return;
+  const purpose=page==='play'?'resume':flow,geometry=captureGeometry();
+  dismiss();cam.stop();
+  if(!document.hidden&&performance.now()-lastRecovery>15000){
+    lastRecovery=performance.now();
+    prepare(game,purpose,{reuse:false,notice:message,geometry,recover:true});
+    return;
   }
-  gate='paused';$('#gamecam').innerHTML='';$('#gamecam').className='';renderGame();
+  waitingForCamera=document.hidden;
+  if(page==='play'){
+    clearTimeout(armingTimer);detector=null;gate='paused';rest();
+    waitingMessage=message;
+    $('#camhost').hidden=true;renderGame();
+  }else cameraRetry(message,geometry);
+}
+function cameraResized(){
+  if(!['play','cal'].includes(page)||game?.mode!=='camera'||alignmentMode==='opening')return;
+  dismiss();
+  prepare(game,page==='play'?'resume':flow,{notice:'Het camerabeeld heeft een andere verhouding. Lijn het bord in het nieuwe beeld uit.'});
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden||page!=='play')return;
+  if(document.hidden){hiddenAt=performance.now();return;}
+  cam.wake();
+  if(waitingForCamera&&['play','cal'].includes(page)){
+    waitingForCamera=false;lastRecovery=performance.now();
+    prepare(game,page==='play'?'resume':flow,{reuse:false,notice:'De camera was in de achtergrond gestopt.',recover:true});
+    return;
+  }
+  if(page!=='play')return;
   keepAwake();
-  if(game.mode==='camera'&&detector&&gate!=='finished'){
+  if(game.mode==='camera'&&detector&&['live','cleared','arming'].includes(gate)&&hiddenAt!==null&&performance.now()-hiddenAt>1200){
     clearTimeout(armingTimer);gate='hold';
-    waitingMessage='Controleer je geregistreerde worpen. Maak het bord leeg vóór je de herkenning hervat.';
+    waitingMessage='Controleer je worpen. Maak het bord leeg voor je de herkenning hervat.';
     renderGame();
   }
 });

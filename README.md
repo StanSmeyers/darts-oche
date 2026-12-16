@@ -22,6 +22,13 @@ Vul een gewone beurt aan tot drie geregistreerde pijlen voordat je bevestigt. Bi
 
 Een telefoon kan een raakpunt missen als de punt verborgen zit achter een andere pijl, bij te weinig scherpte of licht, of als de dart terugkaatst. Een scan van het raster bevestigt alleen de borduitlijning. Controleer de automatische scores bij je eigen opstelling, vooral vlak bij de draden.
 
+## Als de camera hapert of het bord niet gevonden wordt
+
+- Open je HTTPS-link rechtstreeks in Safari of Chrome. Geef cameratoegang en sluit andere apps die de camera gebruiken.
+- **Camera hersteld · controleer je raster** betekent dat de stream opnieuw geopend is. Je opgeslagen worpen blijven staan. Haal de pijlen uit het bord, controleer of het raster precies op de draden ligt en tik **Hervat wedstrijd**.
+- Bij **Je camera geeft beeld** werkt de livestream. Kies **Zelf uitlijnen** om de vier draadkruisingen en het midden van de bullseye aan te tikken. Als het vorige raster al zichtbaar is, kun je dat bevestigen wanneer het past, of **Opnieuw zoeken** kiezen wanneer je opstelling veranderd is.
+- Vervang op je bestaande hosting alle bestanden door de inhoud van de nieuwe projectmap. Herlaad de HTTPS-pagina na een update opnieuw, zodat de offlineversie kan meekomen. Je wedstrijd blijft beschikbaar als je hetzelfde webadres gebruikt.
+
 ## Technische controles
 
 Het project heeft geen buildstap of externe app-afhankelijkheden. Met Node.js 22 of nieuwer kun je de regressietests uitvoeren:
