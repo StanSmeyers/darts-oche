@@ -171,7 +171,9 @@ export class Detector{
   }
   // Geeft terug hoe lang het beeld al stil staat (ms).
   stable(frame,now){
-    const limit=Math.max(15,this.radius*.14);
+    // Camera noise and autofocus must not indefinitely prevent arming.
+    // Scale tolerance to the analysed image; larger movements still reset the timer.
+    const limit=Math.max(120,this.radius*.5,this.w*this.h*.001);
     if(!this.anchor||movement(this.last,frame,this.w)>limit||movement(this.anchor,frame,this.w)>limit){
       this.anchor=frame;this.since=now;this.done=false;
     }
