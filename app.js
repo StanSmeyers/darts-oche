@@ -120,6 +120,7 @@ async function openCamera(){
   }
 }
 function searchBoard(){
+  stopGridEdit();
   alignmentMode='search';points=[];cal=null;lastGrid=lockedGrid=null;lastScan=-Infinity;
   cam.ink();cam.overlay.onclick=null;cam.el.classList.remove('calibrate');cam.setRoi(null);roiPlan=null;cam.minGap=scanGap;
   const levels=cam.zoomRange?[1,1.5,2,3,4].filter(z=>z>=cam.zoomRange.min-.01&&z<=cam.zoomRange.max+.01):[];
@@ -129,17 +130,51 @@ function searchBoard(){
   for(const z of levels)on('zoom'+String(z).replace('.','_'),async()=>{if(await cam.setZoom(z)){previousGrid=null;lastGrid=null;searchBoard();}});
 }
 function showGrid(grid,title){
+  stopGridEdit();
   cam.minGap=1e9;alignmentMode='check';cal=grid.cal;points=grid.points;lockedGrid=grid;
   cam.overlay.onclick=null;cam.el.classList.remove('calibrate');paintOverlay(cam.ink(),cal.forward);
-  $('#camhelp').innerHTML='<h2>'+title+'</h2><p>Ligt het groene raster op de draden en staat de groene 20 bij jouw 20?</p><p class="note">Start met een leeg bord. Gooi zodra je “Klaar om te gooien” ziet.</p><div class="actions">'+action(flow==='new'?'Start wedstrijd':'Hervat wedstrijd','startCam','primary','play')+action('20 verplaatsen','turn20')+action('Opnieuw zoeken','scan')+(title==='Indeling controleren'?action('Laatste punt wijzigen','adjust'):'')+'</div>';
-  on('startCam',launchCameraGame);on('scan',searchBoard);on('turn20',chooseTwenty);
+  $('#camhelp').innerHTML='<h2>'+title+'</h2><p>Ligt het groene raster op de draden en staat de groene 20 bij jouw 20?</p><p class="note">Start met een leeg bord. Gooi zodra je “Klaar om te gooien” ziet.</p><div class="actions">'+action(flow==='new'?'Start wedstrijd':'Hervat wedstrijd','startCam','primary','play')+action('Raster aanpassen','editGrid')+action('20 verplaatsen','turn20')+action('Opnieuw zoeken','scan')+(title==='Indeling controleren'?action('Laatste punt wijzigen','adjust'):'')+'</div>';
+  on('startCam',launchCameraGame);on('scan',searchBoard);on('turn20',chooseTwenty);on('editGrid',editGrid);
   on('adjust',()=>{cal=null;lockedGrid=null;points=points.slice(0,3);alignmentNote='';manualView();});
 }
 function screenPoint(event){
   const box=cam.overlay.getBoundingClientRect();
   return {x:(event.clientX-box.left)*cam.width/box.width,y:(event.clientY-box.top)*cam.height/box.height};
 }
+function stopGridEdit(){
+  cam.overlay.onpointerdown=null;cam.overlay.onpointermove=null;
+  cam.overlay.onpointerup=null;cam.overlay.onpointercancel=null;
+}
+function editGrid(){
+  stopGridEdit();cam.overlay.onclick=null;cam.el.classList.add('calibrate');
+  const original=lockedGrid,handles=original.points.slice(0,4).map(p=>({...p}));
+  let current=original.cal,drag=-1,valid=true;
+  function draw(){
+    const ctx=cam.ink(),u=cam.width/cam.overlay.getBoundingClientRect().width;paintOverlay(ctx,current.forward);
+    ctx.save();ctx.font='bold '+15*u+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    handles.forEach((p,i)=>{ctx.beginPath();ctx.arc(p.x,p.y,11*u,0,2*Math.PI);ctx.fillStyle='#ff982e';ctx.fill();ctx.lineWidth=2*u;ctx.strokeStyle='#fff';ctx.stroke();ctx.fillStyle='#241007';ctx.fillText(String(i+1),p.x,p.y);});ctx.restore();
+  }
+  function update(){
+    try{current=calibrate(handles,cam.width,cam.height);valid=true;$('#gridError').textContent='';}
+    catch(err){valid=false;$('#gridError').textContent=err.message;}
+    draw();$('#saveGrid').disabled=!valid;
+  }
+  $('#camhelp').innerHTML='<h2>Raster aanpassen</h2><p>Sleep de vier oranje punten naar de buitenrand van de dubbelring, precies op de aangegeven draden:</p><ol class="rules"><li>Tussen 20 en 1</li><li>Tussen 6 en 10</li><li>Tussen 3 en 19</li><li>Tussen 11 en 14</li></ol><p>Controleer ook of het midden op de bull ligt. Staat de 20 verkeerd, kies daarna 20 verplaatsen.</p><p class="error" id="gridError" role="status"></p><div class="actions">'+action('Raster gebruiken','saveGrid','primary')+action('Opnieuw uitlijnen','alignGrid')+action('Annuleren','cancelGrid')+'</div>';
+  cam.overlay.onpointerdown=e=>{
+    const p=screenPoint(e),box=cam.overlay.getBoundingClientRect();
+    const limit=40*cam.width/box.width;
+    let distance=limit;drag=-1;
+    handles.forEach((h,i)=>{const d=Math.hypot(p.x-h.x,p.y-h.y);if(d<distance){distance=d;drag=i;}});
+    if(drag<0){$('#gridError').textContent='Raak een oranje punt aan en sleep het naar de draad.';return;}
+    e.preventDefault();cam.overlay.setPointerCapture(e.pointerId);
+  };
+  cam.overlay.onpointermove=e=>{if(drag<0)return;e.preventDefault();const p=screenPoint(e);handles[drag]={x:Math.max(0,Math.min(cam.width,p.x)),y:Math.max(0,Math.min(cam.height,p.y))};update();};
+  cam.overlay.onpointerup=cam.overlay.onpointercancel=()=>{drag=-1;};
+  on('saveGrid',()=>{if(valid)showGrid({cal:current,points:handles.map(p=>({...p}))},'Indeling controleren');});
+  on('alignGrid',alignment);on('cancelGrid',()=>showGrid(original,'Indeling controleren'));draw();
+}
 function chooseTwenty(){
+  stopGridEdit();
   cam.minGap=1e9;alignmentMode='orientation';cam.el.classList.add('calibrate');
   $('#camhelp').innerHTML='<h2>Tik in vak 20</h2><p>Tik op het livebeeld midden in het vak onder het echte getal 20.</p>'+action('Terug','cancel20');
   on('cancel20',()=>showGrid(lockedGrid,'Indeling controleren'));
@@ -149,6 +184,7 @@ function chooseTwenty(){
   };
 }
 function alignment(){
+  stopGridEdit();
   cal=null;points=[];lastGrid=lockedGrid=null;alignmentNote='';manualView();
 }
 function manualView(){
