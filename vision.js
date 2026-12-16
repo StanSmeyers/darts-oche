@@ -132,7 +132,8 @@ export function identify(before,after,empty,w,h,cal){
   const significant=mergeFragments(groups.filter(g=>g.length>=Math.max(8,radius*.045)),w,radius);
   if(significant.some(g=>g.length>radius*radius*.105))return {kind:'blocked'};
   const fits=significant.map(g=>fitDart(g,before,after,w,h,radius)).filter(Boolean);
-  if(!fits.length)return {kind:'none'};
+  // Do not silently discard a persistent change that is too ambiguous to score.
+  if(!fits.length)return {kind:significant.length?'uncertain':'none'};
   const fit=fits[0];
   const d0=exposureMap(empty,before),d1=exposureMap(empty,after);
   let added=0,removed=0;
@@ -202,7 +203,8 @@ export class Detector{
     }
     // A stable return to the original empty board confirms physical removal.
     // Check independently of `done`: the empty-board hold is longer than hit detection.
-    if(this.hasDarts&&still>=650&&looksEmpty(this.empty,frame,this.w,this.h,this.radius)&&!looksEmpty(this.empty,this.base,this.w,this.h,this.radius)){
+    if(this.hasDarts&&looksEmpty(this.empty,frame,this.w,this.h,this.radius)&&!looksEmpty(this.empty,this.base,this.w,this.h,this.radius)){
+      if(still<650)return null;
       this.base=frame;this.empty=frame;this.hasDarts=false;this.done=true;return {kind:'removed'};
     }
     if(this.done)return null;
@@ -213,6 +215,6 @@ export class Detector{
       const result={...proposal,before:this.base,after:frame};
       this.base=frame;this.hasDarts=true;return result;
     }
-    return proposal.kind==='blocked'?proposal:proposal.kind==='none'?{kind:'unchanged'}:null;
+    return proposal.kind==='blocked'||proposal.kind==='uncertain'?proposal:proposal.kind==='none'?{kind:'unchanged'}:null;
   }
 }

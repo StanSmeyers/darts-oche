@@ -284,7 +284,8 @@ function frameTick(frame,now,rgba){
     }
     return;
   }
-  if(result.kind==='unchanged'&&feedback==='Maak het zicht op het bord vrij.'){feedback='Klaar om te gooien';renderGame();return;}
+  if(result.kind==='unchanged'&&['Maak het zicht op het bord vrij.','Verandering gezien, maar de pijl is niet zeker herkend.'].includes(feedback)){feedback='Klaar om te gooien';renderGame();return;}
+  if(result.kind==='uncertain'){if(gate==='live'){feedback='Verandering gezien, maar de pijl is niet zeker herkend.';renderGame();}return;}
   if(result.kind==='blocked'){if(gate==='live'){feedback='Maak het zicht op het bord vrij.';renderGame();}return;}
   if(result.kind==='hit'){
     lastTip=roiPlan?toFrame(roiPlan,result.tip):result.tip;paintOverlay(cam.ink(),cal.forward,lastTip);
