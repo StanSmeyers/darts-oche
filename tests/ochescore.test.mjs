@@ -118,13 +118,16 @@ for(let y=0;y<height;y++)for(let x=0;x<width;x++){
 
 function scene({light=1,noise=0,seed=0,darts=[],cover=false,shadow=false}={}){
   const frame=grey(colourBoard);
-  for(const {tip,dx,dy,plain=false} of darts){
+  for(const {tip,dx,dy,plain=false,faint=false} of darts){
     const len=Math.hypot(dx,dy),u=dx/len,v=dy/len;
     for(let y=Math.max(2,Math.floor(tip.y-60));y<Math.min(height-2,tip.y+60);y++){
       for(let x=Math.max(2,Math.floor(tip.x-60));x<Math.min(width-2,tip.x+60);x++){
         const a=x-tip.x,b=y-tip.y,t=a*u+b*v,c=Math.abs(-a*v+b*u);
         const half=plain?1.8:t<len*.4?1.3:t<len*.66?2.45:3.5+5*Math.sin(Math.PI*(t/len-.66)/.6);
-        if(t>=0&&t<len&&c<half)frame[y*width+x]=t<len*.4?239:211;
+        if(t>=0&&t<len&&c<half){
+          const i=y*width+x;
+          frame[i]=faint&&t<len*.27?frame[i]+7:t<len*.4?239:211;
+        }
       }
     }
   }
@@ -224,4 +227,30 @@ test('een te donker beeld wordt geen geldige nulmeting',()=>{
   const detector=new Detector(width,height,cal);
   assert.ok(timeline(detector,[scene({light:.04})],0,800).every(e=>e.kind==='lowContrast'));
   assert.ok(timeline(detector,[scene({light:.42})],800,800).some(e=>e.kind==='armed'));
+});
+
+test('een zwakke dartpunt bij de triplering gaat niet als single of buurvak door',()=>{
+  const empty=scene();
+  const faint={...dart(0,-103,35,-34),faint:true};
+  const result=identify(empty,scene({darts:[faint]}),empty,width,height,cal);
+  assert.equal(result.kind,'change');
+  assert.ok(result.darts.some(d=>d.options.includes('T20')),JSON.stringify(result));
+  assert.ok(result.darts.every(d=>!d.certain||d.options[0]==='T20'),JSON.stringify(result));
+});
+
+test('alleen de nieuwe dart telt als een andere dart tegelijk verdwijnt',()=>{
+  const empty=scene(),before=scene({darts:[throws[0]]}),after=scene({darts:[throws[1]]});
+  const result=identify(before,after,empty,width,height,cal);
+  assert.equal(result.kind,'change');
+  assert.equal(result.darts.length,1);
+  assert.deepEqual(result.darts[0].options,['S20']);
+});
+
+test('een dart mag automatisch tellen als beide uiteinden hetzelfde vak geven',()=>{
+  const empty=scene();
+  const plain={...dart(0,-153,1,29),plain:true};
+  const result=identify(empty,scene({darts:[plain]}),empty,width,height,cal);
+  assert.equal(result.kind,'change');
+  assert.deepEqual(result.darts[0].options,['S20']);
+  assert.equal(result.darts[0].certain,true);
 });

@@ -9,6 +9,8 @@ Oche is een webapp voor 501 dubbel uit met twee spelers. Alle wedstrijd- en beel
 3. Open [http://localhost:8000](http://localhost:8000) op die computer. **Demo spelen** werkt zonder camera.
 4. Om de camera op je telefoon te testen, serveer je de uitgepakte appmap via een statische HTTPS-host. Open die HTTPS-link rechtstreeks in Safari of Chrome en verleen cameratoegang. Het gewone HTTP-adres van de computer op je wifi werkt voor cameratoegang op een telefoon doorgaans niet. Voor een bestaande installatie serveer je de bestanden op hetzelfde webadres en herlaad je de app, zodat de offlinecache kan worden bijgewerkt.
 
+Controleer na bijwerken onder het tandwiel of **Versie 15 · Pijlherkenning** zichtbaar is.
+
 ## Testen met het dartbord
 
 1. Zet je telefoon stevig vast met het hele lege bord in beeld. Begin met gelijkmatig licht en een hoek waarbij de pijlschacht in beeld zichtbaar is.
@@ -20,7 +22,7 @@ Oche is een webapp voor 501 dubbel uit met twee spelers. Alle wedstrijd- en beel
 
 Vul een gewone beurt aan tot drie geregistreerde pijlen voordat je bevestigt. Bij een bust of checkout mag de beurt eerder eindigen. Bij een bust blijft de beginstand staan. De beurt draagt nul punten en de geregistreerde gegooide darts bij aan het gemiddelde. De browser kan cameratoegang onderbreken wanneer je van app wisselt. Controleer in dat geval de cijfers op het scherm en hervat vanaf een leeg, stil bord.
 
-Een telefoon kan een raakpunt missen als de punt verborgen zit achter een andere pijl, bij te weinig scherpte of licht, of als de dart terugkaatst. Een scan van het raster bevestigt alleen de borduitlijning. Controleer de automatische scores bij je eigen opstelling, vooral vlak bij de draden.
+De herkenning zoekt langs de schacht naar het dunne uiteinde. Als beide mogelijke uiteinden ruim binnen hetzelfde vak liggen, kan de camera die worp automatisch boeken. Bij een verborgen punt, weinig scherpte of licht, of een terugkaatsende pijl kan een enkele camera het raakpunt missen. Een scan van het raster bevestigt alleen de borduitlijning. Controleer de automatische scores bij je eigen opstelling, vooral vlak bij de draden.
 
 ## Als de camera hapert of het bord niet gevonden wordt
 

@@ -90,15 +90,53 @@ function axes(points,w){
   for(const p of points){const t=(p%w-x)*u+(Math.floor(p/w)-y)*v;lo=Math.min(lo,t);hi=Math.max(hi,t);}
   return {x,y,u,v,lo,hi};
 }
+function shaftLine(bins,reverse){
+  const sections=(reverse?bins.slice().reverse():bins).slice(0,4)
+    .filter(bin=>bin.n>=2).map(bin=>({t:bin.sum/bin.n,s:(bin.min+bin.max)/2}));
+  if(sections.length<3)return null;
+  let t=0,s=0;
+  for(const section of sections){t+=section.t;s+=section.s;}
+  t/=sections.length;s/=sections.length;
+  let tt=0,ts=0;
+  for(const section of sections){tt+=(section.t-t)**2;ts+=(section.t-t)*(section.s-s);}
+  const slope=ts/tt;
+  if(!Number.isFinite(slope)||Math.abs(slope)>.36)return null;
+  return at=>s+slope*(at-t);
+}
+
+function traceTip(before,after,w,threshold,shift,radius,length,at,edge,direction,narrow){
+  const h=before.length/w,limit=Math.floor(Math.min(25,radius*.105,length*.52));
+  const guard=Math.max(3,Math.min(7,narrow+2));
+  function residual(point){
+    const x=Math.round(point.x),y=Math.round(point.y);
+    if(x<1||x>=w-1||y<1||y>=h-1)return 0;
+    const i=y*w+x,a=before[i];
+    return Math.abs(after[i]-a-shift[a]);
+  }
+  let end=0,hits=0,gap=0;
+  for(let offset=1;offset<=limit;offset++){
+    const t=edge+direction*offset;
+    const signal=Math.max(residual(at(t,0)),residual(at(t,-.6)),residual(at(t,.6)));
+    const nearby=Math.max(residual(at(t,-guard)),residual(at(t,guard)));
+    if(signal>=Math.max(4,threshold*.44)&&signal>=nearby+2){
+      hits++;gap=0;end=offset;
+    }else if(++gap>2)break;
+  }
+  // A faint line needs several agreeing samples. A lone pixel or wire edge
+  // cannot extend the measured dart.
+  const extended=hits>=4&&hits/end>=.70?end:0;
+  return {tip:at(edge+direction*(extended+.35),0),extended,reachesLimit:extended===limit};
+}
+
 function fitDart(points,before,after,w,radius,threshold,shift){
   const {x,y,u,v,lo,hi}=axes(points,w),length=hi-lo;
   if(length<Math.max(12,.065*radius)||length>radius*1.45)return null;
-  const bins=Array.from({length:10},()=>({min:Infinity,max:-Infinity,n:0}));
+  const bins=Array.from({length:10},()=>({min:Infinity,max:-Infinity,n:0,sum:0}));
   let strongEdges=0;
   for(const p of points){
     const dx=p%w-x,dy=Math.floor(p/w)-y,t=dx*u+dy*v,s=-dx*v+dy*u;
     const bin=bins[Math.min(9,Math.floor((t-lo)/length*10))];
-    bin.min=Math.min(bin.min,s);bin.max=Math.max(bin.max,s);bin.n++;
+    bin.min=Math.min(bin.min,s);bin.max=Math.max(bin.max,s);bin.n++;bin.sum+=t;
     const gradient=Math.abs(after[p-1]-after[p+1])+Math.abs(after[p-w]-after[p+w]);
     const predicted=q=>before[q]+shift[before[q]];
     const old=Math.abs(predicted(p-1)-predicted(p+1))+Math.abs(predicted(p-w)-predicted(p+w));
@@ -108,24 +146,35 @@ function fitDart(points,before,after,w,radius,threshold,shift){
   const maxWidth=Math.max(...widths);
   if(widths.filter(n=>n>0).length<8||maxWidth>length*.52||points.length/length>radius*.16||strongEdges<Math.max(7,length*.23))return null;
   const left=(widths[1]+widths[2]+widths[3])/3,right=(widths[6]+widths[7]+widths[8])/3;
-  if(Math.min(left,right)>Math.max(5,length*.20))return null;
-  // Follow the narrow metal end locally. The centre of mass is pulled toward the flight.
-  function end(reverse){
-    const slice=points.filter(p=>{
-      const t=(p%w-x)*u+(Math.floor(p/w)-y)*v;
-      return (reverse?hi-t:t-lo)<Math.max(2,length*.055);
-    });
-    let sx=0,sy=0;
-    for(const p of slice){sx+=p%w;sy+=Math.floor(p/w);}
-    const mx=sx/slice.length,my=sy/slice.length;
-    const t=(mx-x)*u+(my-y)*v;
-    const extend=(reverse?hi+.35:lo-.35)-t;
-    return {x:mx+extend*u,y:my+extend*v};
-  }
-  const reverse=right<left;
   const narrow=Math.min(left,right),wide=Math.max(left,right);
-  return {tip:end(reverse),other:end(!reverse),ambiguous:wide<narrow*1.5+1.6,
-    error:Math.max(2.5,radius*.014,narrow*.6),points};
+  if(narrow>Math.max(5,length*.20))return null;
+  const reverse=right<left;
+  function crossAt(t,s){return {x:x+t*u-s*v,y:y+t*v+s*u};}
+  function endpoint(back,trace){
+    const edge=back?hi:lo,direction=back?1:-1;
+    const endBin=bins[back?9:0];
+    let cross=0,count=0;
+    for(const p of points){
+      const dx=p%w-x,dy=Math.floor(p/w)-y;
+      if(Math.abs(dx*u+dy*v-edge)>Math.max(2,length*.055))continue;
+      cross+=-dx*v+dy*u;count++;
+    }
+    cross/=count;
+    const line=trace?shaftLine(bins,back):null;
+    const traced=line?traceTip(before,after,w,threshold,shift,radius,length,(t,s)=>crossAt(t,line(t)+s),edge,direction,narrow):null;
+    const broadEnd=1+endBin.max-endBin.min>Math.max(3.8,radius*.019)&&!traced?.extended;
+    return {
+      point:traced?.extended?traced.tip:crossAt(edge+direction*.35,cross),
+      extended:traced?.extended??0,
+      alongError:broadEnd?Math.max(4,Math.min(12,length*.24)):traced?.extended?4.5:0,
+      outwardOnly:broadEnd,direction,
+      certain:!traced?.reachesLimit
+    };
+  }
+  const weak=wide<narrow*1.5+1.6;
+  let tip=endpoint(reverse,true),other=endpoint(!reverse,weak);
+  if(weak&&other.extended>tip.extended+3)[tip,other]=[other,tip];
+  return {tip,other,axis:{x:u,y:v},ambiguous:weak,error:Math.max(2.5,radius*.014,narrow*.6)};
 }
 function mergeFragments(groups,w,radius){
   const sorted=groups.sort((a,b)=>b.length-a.length),merged=[];
@@ -147,6 +196,20 @@ function nearCropEdge(p,w,h){
   return p.x<4||p.y<4||p.x>w-5||p.y>h-5;
 }
 
+function bounds(points,w){
+  const box={left:Infinity,right:-Infinity,top:Infinity,bottom:-Infinity};
+  for(const p of points){
+    const x=p%w,y=Math.floor(p/w);
+    box.left=Math.min(box.left,x);box.right=Math.max(box.right,x);
+    box.top=Math.min(box.top,y);box.bottom=Math.max(box.bottom,y);
+  }
+  return box;
+}
+
+function separation(a,b){
+  return Math.hypot(Math.max(0,a.left-b.right,b.left-a.right),Math.max(0,a.top-b.bottom,b.top-a.bottom));
+}
+
 export function identify(before,after,empty,w,h,cal,radius=boardRadius(cal.forward)){
   const {groups,changes,large,threshold,shift}=components(before,after,w,h);
   if(large)return {kind:'blocked'};
@@ -156,7 +219,7 @@ export function identify(before,after,empty,w,h,cal,radius=boardRadius(cal.forwa
   if(!significant.length)return {kind:'none'};
   const oldShift=exposureMap(empty,before),newShift=exposureMap(empty,after);
   const classify=p=>scoreAt(mapPoint(cal.inverse,p));
-  const darts=[];
+  const additions=[],removals=[];
   for(const group of significant){
     let added=0,removed=0;
     for(const i of group){
@@ -164,31 +227,40 @@ export function identify(before,after,empty,w,h,cal,radius=boardRadius(cal.forwa
       if(now>old+threshold*.65)added++;
       if(old>now+threshold*.65)removed++;
     }
-    // A hand taking out or moving darts can create perfectly dart-shaped
-    // differences. Compare every component with the known empty image.
-    if(removed>=Math.max(10,added*.55,group.length*.23))return {kind:'removal'};
+    // A shifted dart can produce a positive difference at one side and a
+    // negative difference at the other. Keep only separate additions.
+    const box=bounds(group,w);
+    if(removed>=Math.max(10,added*.55,group.length*.23)){removals.push(box);continue;}
     if(added<Math.max(10,group.length*.35))continue;
     const fit=fitDart(group,before,after,w,radius,threshold,shift);
     if(!fit){
       const shape=axes(group,w);
-      // Large solid regions usually correspond to occlusion or local shadows.
       if(group.length>radius*1.6&&group.length/(shape.hi-shape.lo+1)>radius*.065)return {kind:'blocked'};
-      if(group.length>=Math.max(22,radius*.15))darts.push({tip:null,options:[],certain:false});
+      if(group.length>=Math.max(22,radius*.15))additions.push({box,tip:null,options:[],certain:false});
       continue;
     }
-    const tip=fit.tip,location=mapPoint(cal.inverse,tip);
-    const otherLocation=mapPoint(cal.inverse,fit.other);
+    const {tip,other,axis,error}=fit;
+    const location=mapPoint(cal.inverse,tip.point),otherLocation=mapPoint(cal.inverse,other.point);
     if(Math.hypot(location.x,location.y)>210&&Math.hypot(otherLocation.x,otherLocation.y)>210)continue;
-    const options=new Set([classify(tip)]);
-    for(let i=0;i<16;i++){
-      const p=polar(fit.error,i*22.5);
-      options.add(classify({x:tip.x+p.x,y:tip.y+p.y}));
+    const options=new Set([classify(tip.point)]);
+    function addNearby(endpoint){
+      const p=endpoint.point;
+      options.add(classify(p));
+      for(let i=0;i<16;i++){
+        const a=i*Math.PI/8,cos=Math.cos(a);
+        const extension=endpoint.outwardOnly&&cos*endpoint.direction<0?error:Math.max(error,endpoint.alongError);
+        const along=cos*extension,cross=Math.sin(a)*error;
+        options.add(classify({x:p.x+along*axis.x-cross*axis.y,y:p.y+along*axis.y+cross*axis.x}));
+      }
     }
-    if(fit.ambiguous)options.add(classify(fit.other));
-    const certain=!fit.ambiguous&&options.size===1&&!nearCropEdge(tip,w,h)&&options.values().next().value!=='M';
-    darts.push({tip,options:[...options].slice(0,5),certain});
+    addNearby(tip);
+    if(fit.ambiguous)addNearby(other);
+    const usable=endpoint=>endpoint.certain&&!nearCropEdge(endpoint.point,w,h);
+    const certain=usable(tip)&&(!fit.ambiguous||usable(other))&&options.size===1&&options.values().next().value!=='M';
+    additions.push({box,tip:tip.point,options:[...options].slice(0,5),certain});
   }
-  if(!darts.length)return {kind:'none'};
+  const darts=additions.filter(dart=>removals.every(box=>separation(dart.box,box)>radius*.075));
+  if(!darts.length)return {kind:removals.length?'removal':'none'};
   if(darts.length>3)return {kind:'blocked'};
   if(darts.length>1)for(const dart of darts)dart.certain=false;
   return {kind:'change',darts};
@@ -199,13 +271,24 @@ export function looksEmpty(empty,frame,w,h,radius){
   return !large&&changes<Math.max(65,w*h*.004)&&!groups.some(g=>g.length>=Math.max(10,radius*.09));
 }
 
-function sameChange(a,b,radius){
-  if(a.darts.length!==b.darts.length)return false;
-  return a.darts.every((dart,i)=>{
-    const other=b.darts[i];
-    if(!dart.tip||!other.tip)return dart.tip===other.tip;
-    return Math.hypot(dart.tip.x-other.tip.x,dart.tip.y-other.tip.y)<Math.max(3,radius*.025)&&
-      dart.options[0]===other.options[0];
+function matchChange(previous,current,radius){
+  if(previous.darts.length!==current.darts.length)return null;
+  const remaining=previous.darts.slice(),matched=[];
+  const limit=Math.max(4,radius*.027);
+  for(const dart of current.darts){
+    const centreX=dart.box.left+dart.box.right,centreY=dart.box.top+dart.box.bottom;
+    const i=remaining.findIndex(old=>Math.hypot(centreX-old.box.left-old.box.right,centreY-old.box.top-old.box.bottom)<2*limit);
+    if(i<0)return null;
+    matched.push(remaining.splice(i,1)[0]);
+  }
+  return matched;
+}
+
+function combineChange(previous,current){
+  return current.map((dart,i)=>{
+    const old=previous[i];
+    const options=[...new Set([...dart.options,...old.options])].slice(0,5);
+    return {...dart,options,certain:dart.certain&&old.certain&&options.length===1};
   });
 }
 
@@ -268,14 +351,16 @@ export class Detector{
       if(result.kind==='blocked')return result;
       return result.kind==='none'?{kind:'unchanged'}:null;
     }
-    if(!this.candidate||!sameChange(this.candidate,result,this.radius)){
+    const matched=this.candidate&&matchChange(this.candidate,result,this.radius);
+    if(!matched){
       this.candidate={...result,at:now};
       return null;
     }
-    const wait=result.darts.some(d=>!d.tip)?220:60;
-    if(now-this.candidate.at<wait)return null;
+    const darts=combineChange(matched,result.darts);
+    const wait=darts.some(d=>!d.tip)?220:60;
+    if(now-this.candidate.at<wait){this.candidate.darts=darts;return null;}
     const before=this.base;
     this.base=frame;this.occupied=true;this.candidate=null;
-    return {...result,before,after:frame};
+    return {...result,darts,before,after:frame};
   }
 }
